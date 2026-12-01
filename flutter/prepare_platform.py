@@ -5062,6 +5062,15 @@ def main() -> None:
                 1,
             )
             h_changed = True
+        if "dwm_channel_" not in h_text and "flutter_controller_;" in h_text:
+            h_text = h_text.replace(
+                "  std::unique_ptr<flutter::FlutterViewController> flutter_controller_;",
+                "  std::unique_ptr<flutter::FlutterViewController> flutter_controller_;\n"
+                "  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> dwm_channel_;\n"
+                "  void ApplyDwmWindowAppearance(HWND hwnd, bool dark, bool fullscreen, int backdrop_mode);",
+                1,
+            )
+            h_changed = True
         if h_changed:
             win_fw_h.write_text(h_text, encoding="utf-8")
     win_fw = win_runner / "flutter_window.cpp"
@@ -5246,6 +5255,10 @@ def main() -> None:
                 "  if (window_bounds_channel_) {\n"
                 "    window_bounds_channel_->SetMethodCallHandler(nullptr);\n"
                 "    window_bounds_channel_.reset();\n"
+                "  }\n"
+                "  if (dwm_channel_) {\n"
+                "    dwm_channel_->SetMethodCallHandler(nullptr);\n"
+                "    dwm_channel_.reset();\n"
                 "  }\n"
                 "  if (tray_channel_) {\n"
                 "    tray_channel_->SetMethodCallHandler(nullptr);\n"
@@ -5809,6 +5822,125 @@ def main() -> None:
                 "    webview2_plugin_.reset();\n"
                 "  }",
                 1,
+            )
+            changed = True
+        if "<dwmapi.h>" not in text:
+            if '#include "flutter_window.h"' in text:
+                text = text.replace(
+                    '#include "flutter_window.h"',
+                    '#include "flutter_window.h"\n#include <dwmapi.h>',
+                    1,
+                )
+            else:
+                text = "#include <dwmapi.h>\n" + text
+            changed = True
+        if (
+            "ApplyDwmWindowAppearance(GetHandle(), true, false, 4);" not in text
+            and "ApplyInitialWindowPlacement();" in text
+        ):
+            text = text.replace(
+                "  ApplyInitialWindowPlacement();",
+                "  ApplyInitialWindowPlacement();\n"
+                "  ApplyDwmWindowAppearance(GetHandle(), true, false, 4);",
+                1,
+            )
+            changed = True
+        if (
+            "marco_movie/windows_dwm" not in text
+            and "SetChildContent(flutter_controller_->view()->GetNativeWindow());" in text
+        ):
+            dwm_setup = (
+                "  dwm_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(\n"
+                "      flutter_controller_->engine()->messenger(), \"marco_movie/windows_dwm\",\n"
+                "      &flutter::StandardMethodCodec::GetInstance());\n"
+                "  dwm_channel_->SetMethodCallHandler(\n"
+                "      [this](const flutter::MethodCall<flutter::EncodableValue>& call,\n"
+                "             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {\n"
+                "        if (call.method_name() == \"syncAppearance\") {\n"
+                "          bool dark = true;\n"
+                "          bool fullscreen = false;\n"
+                "          int backdrop = 4;\n"
+                "          if (const auto* map = std::get_if<flutter::EncodableMap>(call.arguments())) {\n"
+                "            auto it_dark = map->find(flutter::EncodableValue(\"dark\"));\n"
+                "            if (it_dark != map->end()) {\n"
+                "              if (const auto* b = std::get_if<bool>(&it_dark->second)) dark = *b;\n"
+                "            }\n"
+                "            auto it_fs = map->find(flutter::EncodableValue(\"fullscreen\"));\n"
+                "            if (it_fs != map->end()) {\n"
+                "              if (const auto* b = std::get_if<bool>(&it_fs->second)) fullscreen = *b;\n"
+                "            }\n"
+                "            auto it_bg = map->find(flutter::EncodableValue(\"backdrop\"));\n"
+                "            if (it_bg != map->end()) {\n"
+                "              if (const auto* v = std::get_if<int32_t>(&it_bg->second)) backdrop = *v;\n"
+                "            }\n"
+                "          }\n"
+                "          if (!is_shutting_down_ && !exit_requested_ && GetHandle()) {\n"
+                "            ApplyDwmWindowAppearance(GetHandle(), dark, fullscreen, backdrop);\n"
+                "          }\n"
+                "          result->Success(flutter::EncodableValue(true));\n"
+                "        } else {\n"
+                "          result->NotImplemented();\n"
+                "        }\n"
+                "      });\n"
+            )
+            text = text.replace(
+                "  SetChildContent(flutter_controller_->view()->GetNativeWindow());",
+                dwm_setup + "  SetChildContent(flutter_controller_->view()->GetNativeWindow());",
+                1,
+            )
+            changed = True
+        if (
+            "dwm_channel_->SetMethodCallHandler(nullptr);" not in text
+            and "window_bounds_channel_->SetMethodCallHandler(nullptr);" in text
+        ):
+            text = text.replace(
+                "  if (window_bounds_channel_) {\n"
+                "    window_bounds_channel_->SetMethodCallHandler(nullptr);\n"
+                "    window_bounds_channel_.reset();\n"
+                "  }",
+                "  if (window_bounds_channel_) {\n"
+                "    window_bounds_channel_->SetMethodCallHandler(nullptr);\n"
+                "    window_bounds_channel_.reset();\n"
+                "  }\n"
+                "  if (dwm_channel_) {\n"
+                "    dwm_channel_->SetMethodCallHandler(nullptr);\n"
+                "    dwm_channel_.reset();\n"
+                "  }",
+                1,
+            )
+            changed = True
+        if "void FlutterWindow::ApplyDwmWindowAppearance(" not in text:
+            text = (
+                text.rstrip()
+                + "\n\n"
+                + "void FlutterWindow::ApplyDwmWindowAppearance(\n"
+                + "    HWND hwnd, bool dark, bool fullscreen, int backdrop_mode) {\n"
+                + "  if (!hwnd || !::IsWindow(hwnd)) return;\n"
+                + "  constexpr DWORD kDwmUseImmersiveDarkMode = 20;\n"
+                + "  constexpr DWORD kDwmWindowCornerPreference = 33;\n"
+                + "  constexpr DWORD kDwmBorderColor = 34;\n"
+                + "  constexpr DWORD kDwmCaptionColor = 35;\n"
+                + "  constexpr DWORD kDwmSystemBackdropType = 38;\n"
+                + "  constexpr DWORD kDwmColorNone = 0xFFFFFFFEu;\n"
+                + "  const BOOL use_dark = dark ? TRUE : FALSE;\n"
+                + "  ::DwmSetWindowAttribute(hwnd, kDwmUseImmersiveDarkMode,\n"
+                + "                          &use_dark, sizeof(use_dark));\n"
+                + "  const DWORD corner_pref = fullscreen ? 1u : 2u;\n"
+                + "  ::DwmSetWindowAttribute(hwnd, kDwmWindowCornerPreference,\n"
+                + "                          &corner_pref, sizeof(corner_pref));\n"
+                + "  const COLORREF caption_color = dark ? RGB(10, 13, 19) : RGB(245, 246, 248);\n"
+                + "  ::DwmSetWindowAttribute(hwnd, kDwmCaptionColor,\n"
+                + "                          &caption_color, sizeof(caption_color));\n"
+                + "  const COLORREF border_color =\n"
+                + "      fullscreen ? kDwmColorNone : (dark ? RGB(34, 41, 54) : RGB(212, 218, 228));\n"
+                + "  ::DwmSetWindowAttribute(hwnd, kDwmBorderColor,\n"
+                + "                          &border_color, sizeof(border_color));\n"
+                + "  const DWORD backdrop = fullscreen\n"
+                + "                             ? 1u\n"
+                + "                             : static_cast<DWORD>(backdrop_mode >= 1 ? backdrop_mode : 4);\n"
+                + "  ::DwmSetWindowAttribute(hwnd, kDwmSystemBackdropType,\n"
+                + "                          &backdrop, sizeof(backdrop));\n"
+                + "}\n"
             )
             changed = True
         if changed:

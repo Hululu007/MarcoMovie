@@ -53,8 +53,30 @@ extension _WindowsDetail on _DetailScreenState {
                     .clamp(math.min(430.0, maxHeroH), maxHeroH)
                     .toDouble();
 
+            final seedColor = WindowsAmbientAura.paletteForTitle(
+              _video.title.isNotEmpty ? _video.title : _activeSite.name,
+            );
+
             return Stack(
               children: [
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: RadialGradient(
+                          center: const Alignment(-0.55, 0.35),
+                          radius: 1.25,
+                          colors: [
+                            seedColor.withValues(alpha: 0.14),
+                            seedColor.withValues(alpha: 0.04),
+                            Colors.transparent,
+                          ],
+                          stops: const [0.0, 0.52, 1.0],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
                 // Full-bleed scrollable cinema detail page starting at y = 0
                 ListView(
                   padding: const EdgeInsets.only(bottom: 48),
@@ -69,7 +91,7 @@ extension _WindowsDetail on _DetailScreenState {
                       bookmark: bookmark,
                     ),
                     Padding(
-                      padding: EdgeInsets.fromLTRB(pad, 14, pad, 0),
+                      padding: EdgeInsets.fromLTRB(pad, 16, pad, 0),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
@@ -140,23 +162,38 @@ extension _WindowsDetail on _DetailScreenState {
     required IconData icon,
     required VoidCallback onPressed,
   }) {
-    return TextButton.icon(
-      onPressed: onPressed,
-      style: TextButton.styleFrom(
-        foregroundColor: Colors.white,
-        backgroundColor: const Color(0x990D1119),
-        overlayColor: Colors.white.withValues(alpha: .16),
-        side: const BorderSide(color: Color(0x33FFFFFF)),
-        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
-        shape: const StadiumBorder(),
-        minimumSize: const Size(0, 38),
-      ),
-      icon: Icon(icon, size: 15),
-      label: Text(
-        label,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+    return WinFrostedSurface(
+      forceDark: true,
+      radius: 14,
+      blurSigma: 22,
+      padding: EdgeInsets.zero,
+      shadows: const [
+        BoxShadow(
+          color: Color(0x40000000),
+          blurRadius: 18,
+          offset: Offset(0, 6),
+        ),
+      ],
+      child: TextButton.icon(
+        onPressed: onPressed,
+        style: TextButton.styleFrom(
+          splashFactory: NoSplash.splashFactory,
+          foregroundColor: Colors.white,
+          backgroundColor: Colors.transparent,
+          overlayColor: Colors.white.withValues(alpha: .10),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+          minimumSize: const Size(0, 38),
+        ),
+        icon: Icon(icon, size: 14.5),
+        label: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+        ),
       ),
     );
   }
@@ -201,10 +238,16 @@ extension _WindowsDetail on _DetailScreenState {
       children: [
         FilledButton.icon(
           style: FilledButton.styleFrom(
+            splashFactory: NoSplash.splashFactory,
             backgroundColor: Colors.white,
-            foregroundColor: const Color(0xFF0E131D),
+            foregroundColor: const Color(0xFF0B0F18),
+            overlayColor: const Color(0x180B0F18),
+            elevation: 6,
+            shadowColor: const Color(0x66000000),
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
-            shape: const StadiumBorder(),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(13),
+            ),
           ),
           onPressed: hasLines
               ? () => _playPrimaryAction(bookmark)
@@ -612,24 +655,34 @@ extension _WindowsDetail on _DetailScreenState {
     return TextButton.icon(
       onPressed: onPressed,
       style: TextButton.styleFrom(
+        splashFactory: NoSplash.splashFactory,
         foregroundColor: Colors.white,
         backgroundColor: active
-            ? const Color(0x4A4C9AFF)
-            : const Color(0x52121722),
-        overlayColor: Colors.white.withValues(alpha: .16),
+            ? const Color(0x4D4C9AFF)
+            : const Color(0x66121722),
+        overlayColor: Colors.white.withValues(alpha: .12),
         side: BorderSide(
           color: active
               ? const Color(0x994C9AFF)
-              : Colors.white.withValues(alpha: .22),
+              : Colors.white.withValues(alpha: .20),
         ),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        shape: const StadiumBorder(),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(13),
+        ),
         minimumSize: const Size(0, 42),
       ),
-      icon: Icon(icon, size: 15),
+      icon: Icon(
+        icon,
+        size: 15,
+        color: active ? const Color(0xFF9AC8FF) : Colors.white,
+      ),
       label: Text(
         label,
-        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+        style: TextStyle(
+          fontSize: 13,
+          fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+        ),
       ),
     );
   }
@@ -645,23 +698,30 @@ extension _WindowsDetail on _DetailScreenState {
       key: key,
       onPressed: onPressed,
       style: TextButton.styleFrom(
+        splashFactory: NoSplash.splashFactory,
         foregroundColor: Colors.white,
         backgroundColor: selected
-            ? const Color(0xFF2B6EF2)
-            : Colors.white.withValues(alpha: .07),
-        overlayColor: Colors.white.withValues(alpha: .12),
+            ? const Color(0xFF283A56)
+            : Colors.white.withValues(alpha: .065),
+        overlayColor: Colors.white.withValues(alpha: .10),
         side: BorderSide(
-          color: selected ? const Color(0x6680B8FF) : _cinemaBorder,
+          color: selected ? const Color(0x738AB8FF) : _cinemaBorder,
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        shape: const StadiumBorder(),
-        minimumSize: const Size(40, 38),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9.5),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(11),
+        ),
+        minimumSize: const Size(40, 36),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           if (icon != null) ...[
-            Icon(icon, size: 14.5),
+            Icon(
+              icon,
+              size: 14.5,
+              color: selected ? const Color(0xFF9AC8FF) : const Color(0xD9FFFFFF),
+            ),
             const SizedBox(width: 6),
           ],
           Flexible(
@@ -709,144 +769,152 @@ extension _WindowsDetail on _DetailScreenState {
       key: const ValueKey('windows-detail-controls-bar'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              if (hasAnyPlayable) ...[
-                if (hasLines)
-                  _windowsDrawerToggleButton(
-                    key: const ValueKey('windows-detail-line-toggle'),
-                    icon: CupertinoIcons.layers_alt,
-                    label: _video.lines.length > 1
-                        ? '线路：$lineSummary（共 ${_video.lines.length} 条）'
-                        : '线路：$lineSummary',
-                    expanded: _windowsLinesExpanded,
-                    onPressed: () => _updateWindowsState(() {
-                      _windowsLinesExpanded = !_windowsLinesExpanded;
-                    }),
-                  ),
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (hasAnyPlayable) ...[
+              if (hasLines)
                 _windowsDrawerToggleButton(
-                  key: const ValueKey('windows-detail-episode-toggle'),
-                  icon: CupertinoIcons.square_grid_2x2,
-                  label: useUnifiedEpisodes
-                      ? '选集：全部来源（共 ${unifiedSlots.length} 集）'
-                      : '选集：${_currentSeasonLabel(activeLine!)}（共 ${activeIndices.length} 集）',
-                  expanded: _windowsEpisodesExpanded,
+                  key: const ValueKey('windows-detail-line-toggle'),
+                  icon: CupertinoIcons.layers_alt,
+                  label: _video.lines.length > 1
+                      ? '线路：$lineSummary（共 ${_video.lines.length} 条）'
+                      : '线路：$lineSummary',
+                  expanded: _windowsLinesExpanded,
                   onPressed: () => _updateWindowsState(() {
-                    _windowsEpisodesExpanded = !_windowsEpisodesExpanded;
+                    _windowsLinesExpanded = !_windowsLinesExpanded;
                   }),
                 ),
-                _windowsCinemaActionPill(
-                  _descending ? '倒序' : '正序',
-                  icon: CupertinoIcons.sort_down,
-                  onPressed: () {
-                    _updateWindowsState(() {
-                      _descending = !_descending;
-                      _selectedPage = 0;
-                    });
-                    widget.storage.setEpisodesDescending(_descending);
-                  },
-                ),
-                if (hasAnyPlayable)
-                  _windowsCinemaActionPill(
-                    '全部剧集',
-                    icon: CupertinoIcons.list_bullet,
-                    onPressed: () => _showAllEpisodesGridSheet(bookmark),
-                  ),
-              ],
-              _windowsCinemaActionPill(
-                _aggregatedSources.length > 1
-                    ? '切换片源 (${_aggregatedSources.length})'
-                    : '切换片源',
-                key: const ValueKey('windows-detail-switch-source-btn'),
-                icon: CupertinoIcons.arrow_2_squarepath,
-                onPressed: _showSourcePickerSheet,
+              _windowsDrawerToggleButton(
+                key: const ValueKey('windows-detail-episode-toggle'),
+                icon: CupertinoIcons.square_grid_2x2,
+                label: useUnifiedEpisodes
+                    ? '选集：全部来源（共 ${unifiedSlots.length} 集）'
+                    : '选集：${_currentSeasonLabel(activeLine!)}（共 ${activeIndices.length} 集）',
+                expanded: _windowsEpisodesExpanded,
+                onPressed: () => _updateWindowsState(() {
+                  _windowsEpisodesExpanded = !_windowsEpisodesExpanded;
+                }),
               ),
-              if (_hydratingAggregatedSources)
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 6),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      SizedBox(
-                        width: 12,
-                        height: 12,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 1.6,
-                          color: Color(0xFF8AB8FF),
-                        ),
-                      ),
-                      SizedBox(width: 6),
-                      Text(
-                        '正在补齐其他来源…',
-                        style: TextStyle(color: _cinemaMuted, fontSize: 12),
-                      ),
-                    ],
-                  ),
-                ),
-              if (!_activeSite.isEffectivelyPrivate)
+              _windowsCinemaActionPill(
+                _descending ? '倒序' : '正序',
+                icon: CupertinoIcons.sort_down,
+                onPressed: () {
+                  _updateWindowsState(() {
+                    _descending = !_descending;
+                    _selectedPage = 0;
+                  });
+                  widget.storage.setEpisodesDescending(_descending);
+                },
+              ),
+              if (hasAnyPlayable)
                 _windowsCinemaActionPill(
-                  (_scrapeOverride != null &&
-                          (_scrapeOverride!.hasWorkBinding ||
-                              _scrapeOverride!.hasEpisodeCalibration))
-                      ? '刮削匹配 · 已校准'
-                      : '刮削匹配',
-                  key: const ValueKey('windows-detail-scrape-btn'),
-                  icon: CupertinoIcons.sparkles,
-                  selected: _scrapeOverride != null &&
-                      (_scrapeOverride!.hasWorkBinding ||
-                          _scrapeOverride!.hasEpisodeCalibration),
-                  onPressed: () => _openSeriesScrapeSheet(initialTab: 0),
-                ),
-              if (cleanSynopsis.isNotEmpty)
-                _windowsDrawerToggleButton(
-                  key: const ValueKey('windows-detail-synopsis-toggle'),
-                  icon: CupertinoIcons.doc_text,
-                  label: '剧情简介',
-                  expanded: _windowsSynopsisExpanded,
-                  onPressed: () => _updateWindowsState(() {
-                    _windowsSynopsisExpanded = !_windowsSynopsisExpanded;
-                  }),
+                  '全部剧集',
+                  icon: CupertinoIcons.list_bullet,
+                  onPressed: () => _showAllEpisodesGridSheet(bookmark),
                 ),
             ],
-          ),
-          if (_loading)
-            const Padding(
-              padding: EdgeInsets.only(top: 14),
-              child: LinearProgressIndicator(
+            _windowsCinemaActionPill(
+              _aggregatedSources.length > 1
+                  ? '切换片源 (${_aggregatedSources.length})'
+                  : '切换片源',
+              key: const ValueKey('windows-detail-switch-source-btn'),
+              icon: CupertinoIcons.arrow_2_squarepath,
+              onPressed: _showSourcePickerSheet,
+            ),
+            if (_hydratingAggregatedSources)
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 6),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.6,
+                        color: Color(0xFF8AB8FF),
+                      ),
+                    ),
+                    SizedBox(width: 6),
+                    Text(
+                      '正在补齐其他来源…',
+                      style: TextStyle(color: _cinemaMuted, fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+            if (!_activeSite.isEffectivelyPrivate)
+              _windowsCinemaActionPill(
+                (_scrapeOverride != null &&
+                        (_scrapeOverride!.hasWorkBinding ||
+                            _scrapeOverride!.hasEpisodeCalibration))
+                    ? '刮削匹配 · 已校准'
+                    : '刮削匹配',
+                key: const ValueKey('windows-detail-scrape-btn'),
+                icon: CupertinoIcons.sparkles,
+                selected: _scrapeOverride != null &&
+                    (_scrapeOverride!.hasWorkBinding ||
+                        _scrapeOverride!.hasEpisodeCalibration),
+                onPressed: () => _openSeriesScrapeSheet(initialTab: 0),
+              ),
+            if (cleanSynopsis.isNotEmpty)
+              _windowsDrawerToggleButton(
+                key: const ValueKey('windows-detail-synopsis-toggle'),
+                icon: CupertinoIcons.doc_text,
+                label: '剧情简介',
+                expanded: _windowsSynopsisExpanded,
+                onPressed: () => _updateWindowsState(() {
+                  _windowsSynopsisExpanded = !_windowsSynopsisExpanded;
+                }),
+              ),
+          ],
+        ),
+        if (_loading)
+          Padding(
+            padding: const EdgeInsets.only(top: 14),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: const LinearProgressIndicator(
                 minHeight: 2,
                 color: Color(0xFF4C9AFF),
                 backgroundColor: Color(0x22FFFFFF),
               ),
             ),
-          if (_error != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 14),
-              child: WinPanel(dark: true, child: _buildDetailError()),
-            ),
-          if (_video.sourceWarnings.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 14),
-              child: WinPanel(dark: true, child: _buildSourceWarningsSection()),
-            ),
-          if (hasAnyPlayable) ...[
-            // Collapsible Lines Drawer
-            if (hasLines)
-              AnimatedSize(
-                duration: const Duration(milliseconds: 200),
-                curve: Curves.easeOutCubic,
-                alignment: Alignment.topCenter,
-                child: _windowsLinesExpanded
-                    ? Padding(
-                        key: const ValueKey('windows-detail-lines-panel'),
-                        padding: const EdgeInsets.only(top: 16),
+          ),
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 14),
+            child: WinPanel(dark: true, child: _buildDetailError()),
+          ),
+        if (_video.sourceWarnings.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 14),
+            child: WinPanel(dark: true, child: _buildSourceWarningsSection()),
+          ),
+        if (hasAnyPlayable) ...[
+          // Collapsible Lines Drawer
+          if (hasLines)
+            AnimatedSize(
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topCenter,
+              child: _windowsLinesExpanded
+                  ? Padding(
+                      key: const ValueKey('windows-detail-lines-panel'),
+                      padding: const EdgeInsets.only(top: 14),
+                      child: Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: const Color(0x0BFFFFFF),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: _cinemaBorder),
+                        ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Divider(height: 1, color: _cinemaBorder),
-                            const SizedBox(height: 14),
                             Text(
                               '选择播放线路（${_activeSite.name}）',
                               style: const TextStyle(
@@ -939,23 +1007,29 @@ extension _WindowsDetail on _DetailScreenState {
                             ],
                           ],
                         ),
-                      )
-                    : const SizedBox.shrink(),
-              ),
-            // Collapsible Episodes Drawer
-            AnimatedSize(
-              duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOutCubic,
-              alignment: Alignment.topCenter,
-              child: _windowsEpisodesExpanded
-                  ? Padding(
-                      key: const ValueKey('windows-detail-episodes-panel'),
-                      padding: const EdgeInsets.only(top: 16),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
+          // Collapsible Episodes Drawer
+          AnimatedSize(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: _windowsEpisodesExpanded
+                ? Padding(
+                    key: const ValueKey('windows-detail-episodes-panel'),
+                    padding: const EdgeInsets.only(top: 14),
+                    child: Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: const Color(0x0BFFFFFF),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: _cinemaBorder),
+                      ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Divider(height: 1, color: _cinemaBorder),
-                          const SizedBox(height: 14),
                           Wrap(
                             spacing: 10,
                             runSpacing: 8,
@@ -1056,13 +1130,13 @@ extension _WindowsDetail on _DetailScreenState {
                                         vertical: 8,
                                       ),
                                       border: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(18),
+                                        borderRadius: BorderRadius.circular(11),
                                         borderSide: const BorderSide(
                                           color: _cinemaBorder,
                                         ),
                                       ),
                                       enabledBorder: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(18),
+                                        borderRadius: BorderRadius.circular(11),
                                         borderSide: const BorderSide(
                                           color: _cinemaBorder,
                                         ),
@@ -1085,56 +1159,59 @@ extension _WindowsDetail on _DetailScreenState {
                               ),
                             ],
                           ),
-                          const SizedBox(height: 12),
+                          const SizedBox(height: 14),
                           if (useUnifiedEpisodes)
                             _windowsUnifiedEpisodes(unifiedSlots, bookmark)
                           else
                             _windowsEpisodes(bookmark),
                         ],
                       ),
-                    )
-                  : const SizedBox.shrink(),
-            ),
-          ] else if (!_loading) ...[
-            const SizedBox(height: 16),
-            const Text(
-              '这个来源暂未提供可播放剧集',
-              style: TextStyle(color: _cinemaMuted),
-            ),
-            const SizedBox(height: 10),
-            _windowsCinemaActionPill(
-              '搜索其他来源',
-              onPressed: _searchOtherSources,
-            ),
-          ],
-          // Collapsible Full Synopsis Drawer
-          AnimatedSize(
-            duration: const Duration(milliseconds: 200),
-            curve: Curves.easeOutCubic,
-            alignment: Alignment.topCenter,
-            child: _windowsSynopsisExpanded && cleanSynopsis.isNotEmpty
-                ? Padding(
-                    padding: const EdgeInsets.only(top: 16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Divider(height: 1, color: _cinemaBorder),
-                        const SizedBox(height: 14),
-                        Text(
-                          cleanSynopsis,
-                          style: const TextStyle(
-                            color: _cinemaMuted,
-                            height: 1.8,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ],
                     ),
                   )
                 : const SizedBox.shrink(),
           ),
+        ] else if (!_loading) ...[
+          const SizedBox(height: 16),
+          const Text(
+            '这个来源暂未提供可播放剧集',
+            style: TextStyle(color: _cinemaMuted),
+          ),
+          const SizedBox(height: 10),
+          _windowsCinemaActionPill(
+            '搜索其他来源',
+            onPressed: _searchOtherSources,
+          ),
         ],
-      );
+        // Collapsible Full Synopsis Drawer
+        AnimatedSize(
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
+          child: _windowsSynopsisExpanded && cleanSynopsis.isNotEmpty
+              ? Padding(
+                  padding: const EdgeInsets.only(top: 14),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: const Color(0x0BFFFFFF),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: _cinemaBorder),
+                    ),
+                    child: Text(
+                      cleanSynopsis,
+                      style: const TextStyle(
+                        color: _cinemaMuted,
+                        height: 1.8,
+                        fontSize: 13.2,
+                      ),
+                    ),
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
+      ],
+    );
   }
 
   Widget _windowsDrawerToggleButton({
@@ -1148,22 +1225,29 @@ extension _WindowsDetail on _DetailScreenState {
       key: key,
       onPressed: onPressed,
       style: TextButton.styleFrom(
+        splashFactory: NoSplash.splashFactory,
         foregroundColor: Colors.white,
         backgroundColor: expanded
-            ? const Color(0xFF2B6EF2)
-            : Colors.white.withValues(alpha: .08),
-        overlayColor: Colors.white.withValues(alpha: .14),
+            ? const Color(0xFF283A56)
+            : Colors.white.withValues(alpha: .075),
+        overlayColor: Colors.white.withValues(alpha: .12),
         side: BorderSide(
-          color: expanded ? const Color(0x8880B8FF) : _cinemaBorder,
+          color: expanded ? const Color(0x888AB8FF) : _cinemaBorder,
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
-        shape: const StadiumBorder(),
-        minimumSize: const Size(40, 38),
+        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 9.5),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(11),
+        ),
+        minimumSize: const Size(40, 36),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 15),
+          Icon(
+            icon,
+            size: 15,
+            color: expanded ? const Color(0xFF9AC8FF) : const Color(0xD9FFFFFF),
+          ),
           const SizedBox(width: 7),
           Flexible(
             child: Text(
@@ -1179,7 +1263,8 @@ extension _WindowsDetail on _DetailScreenState {
           const SizedBox(width: 6),
           Icon(
             expanded ? CupertinoIcons.chevron_up : CupertinoIcons.chevron_down,
-            size: 13,
+            size: 12.5,
+            color: const Color(0xB3FFFFFF),
           ),
         ],
       ),
@@ -1275,111 +1360,92 @@ extension _WindowsDetail on _DetailScreenState {
                     if (_episodeUnavailableReason(ep) case final reason?)
                       reason,
                   ].join(' · '),
-                  child: Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      key: ValueKey('ep_card_${lineIndex}_$index'),
-                      onTap: () => _openPlayer(lineIndex, index),
-                      borderRadius: BorderRadius.circular(12),
-                      child: Container(
-                        constraints: const BoxConstraints(minHeight: 48),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 9,
-                        ),
-                        alignment: Alignment.centerLeft,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(12),
-                          color: isBookmarked
-                              ? const Color(0x334C9AFF)
-                              : Colors.white.withValues(alpha: .06),
-                          border: Border.all(
-                            color: isBookmarked
-                                ? const Color(0xFF4C9AFF)
-                                : _cinemaBorder,
-                          ),
-                        ),
-                        child: showDualLine
-                            ? Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          primaryLabel,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 13,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                      ),
-                                      if (info.qualityTag.isNotEmpty)
-                                        Text(
-                                          info.qualityTag,
-                                          style: const TextStyle(
-                                            color: Color(0xFF8AB8FF),
-                                            fontSize: 10,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    ep.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: Color(0x99FFFFFF),
-                                      fontSize: 11,
-                                    ),
-                                  ),
-                                ],
-                              )
-                            : Row(
+                  child: _WindowsEpisodeCard(
+                    inkKey: ValueKey('ep_card_${lineIndex}_$index'),
+                    minHeight: 48,
+                    isBookmarked: isBookmarked,
+                    borderColor:
+                        isBookmarked ? const Color(0xFF4C9AFF) : _cinemaBorder,
+                    onTap: () => _openPlayer(lineIndex, index),
+                    child: showDualLine
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Row(
                                 children: [
                                   Expanded(
                                     child: Text(
-                                      ep.name,
-                                      maxLines: 2,
+                                      primaryLabel,
+                                      maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(
                                         color: Colors.white,
                                         fontSize: 13,
-                                        fontWeight: FontWeight.w500,
+                                        fontWeight: FontWeight.w600,
                                       ),
                                     ),
                                   ),
-                                  if (info.isSpecial) ...[
-                                    const SizedBox(width: 4),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 5,
-                                        vertical: 1.5,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0x33FF9F0A),
-                                        borderRadius: BorderRadius.circular(4),
-                                      ),
-                                      child: const Text(
-                                        '特',
-                                        style: TextStyle(
-                                          color: Color(0xFFFFD080),
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.w600,
-                                        ),
+                                  if (info.qualityTag.isNotEmpty)
+                                    Text(
+                                      info.qualityTag,
+                                      style: const TextStyle(
+                                        color: Color(0xFF8AB8FF),
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w600,
                                       ),
                                     ),
-                                  ],
                                 ],
                               ),
-                      ),
-                    ),
+                              const SizedBox(height: 2),
+                              Text(
+                                ep.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Color(0x99FFFFFF),
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ],
+                          )
+                        : Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  ep.name,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                              if (info.isSpecial) ...[
+                                const SizedBox(width: 4),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 5,
+                                    vertical: 1.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0x33FF9F0A),
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: const Text(
+                                    '特',
+                                    style: TextStyle(
+                                      color: Color(0xFFFFD080),
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
                   ),
                 ),
               );
@@ -1481,76 +1547,58 @@ extension _WindowsDetail on _DetailScreenState {
                     child: Tooltip(
                       message:
                           '${slot.label} · ${slot.offers.map((o) => o.siteAndLineLabel).join(' / ')}',
-                      child: Material(
-                        color: Colors.transparent,
-                        child: InkWell(
-                          key: ValueKey('unified_ep_card_${slot.slotKey}'),
-                          onTap: () => _onUnifiedEpisodeSlotTap(slot, bookmark),
-                          borderRadius: BorderRadius.circular(12),
-                          child: Container(
-                            constraints: const BoxConstraints(minHeight: 50),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 9,
-                            ),
-                            alignment: Alignment.centerLeft,
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(12),
-                              color: isBookmarked
-                                  ? const Color(0x334C9AFF)
-                                  : Colors.white.withValues(alpha: .06),
-                              border: Border.all(
-                                color: isBookmarked
-                                    ? const Color(0xFF4C9AFF)
-                                    : (!hasCurrentSite
-                                        ? const Color(0x558AB8FF)
-                                        : _cinemaBorder),
+                      child: _WindowsEpisodeCard(
+                        inkKey: ValueKey('unified_ep_card_${slot.slotKey}'),
+                        minHeight: 50,
+                        isBookmarked: isBookmarked,
+                        borderColor: isBookmarked
+                            ? const Color(0xFF4C9AFF)
+                            : (!hasCurrentSite
+                                ? const Color(0x558AB8FF)
+                                : _cinemaBorder),
+                        onTap: () => _onUnifiedEpisodeSlotTap(slot, bookmark),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                slot.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
                             ),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    slot.label,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: slot.isSpecial
+                                    ? const Color(0x33FF9F0A)
+                                    : (slot.distinctSiteCount > 1
+                                        ? const Color(0x334C9AFF)
+                                        : const Color(0x22FFFFFF)),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                slot.isSpecial ? '特 · $sourceBadge' : sourceBadge,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: slot.isSpecial
+                                      ? const Color(0xFFFFD080)
+                                      : const Color(0xFFB8D4FF),
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
                                 ),
-                                const SizedBox(width: 6),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 2,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: slot.isSpecial
-                                        ? const Color(0x33FF9F0A)
-                                        : (slot.distinctSiteCount > 1
-                                            ? const Color(0x334C9AFF)
-                                            : const Color(0x22FFFFFF)),
-                                    borderRadius: BorderRadius.circular(6),
-                                  ),
-                                  child: Text(
-                                    slot.isSpecial ? '特 · $sourceBadge' : sourceBadge,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: slot.isSpecial
-                                          ? const Color(0xFFFFD080)
-                                          : const Color(0xFFB8D4FF),
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                              ],
+                              ),
                             ),
-                          ),
+                          ],
                         ),
                       ),
                     ),
@@ -1624,3 +1672,88 @@ extension _WindowsDetail on _DetailScreenState {
     }
   }
 }
+
+class _WindowsEpisodeCard extends StatefulWidget {
+  final Key? inkKey;
+  final double minHeight;
+  final bool isBookmarked;
+  final Color borderColor;
+  final VoidCallback onTap;
+  final Widget child;
+
+  const _WindowsEpisodeCard({
+    required this.inkKey,
+    required this.minHeight,
+    required this.isBookmarked,
+    required this.borderColor,
+    required this.onTap,
+    required this.child,
+  });
+
+  @override
+  State<_WindowsEpisodeCard> createState() => _WindowsEpisodeCardState();
+}
+
+class _WindowsEpisodeCardState extends State<_WindowsEpisodeCard> {
+  bool _hovered = false;
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() {
+        _hovered = false;
+        _pressed = false;
+      }),
+      child: Listener(
+        onPointerDown: (_) => setState(() => _pressed = true),
+        onPointerUp: (_) => setState(() => _pressed = false),
+        onPointerCancel: (_) => setState(() => _pressed = false),
+        child: AnimatedScale(
+          scale: _pressed ? 0.982 : 1.0,
+          duration: const Duration(milliseconds: 110),
+          curve: Curves.easeOutCubic,
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              key: widget.inkKey,
+              splashFactory: NoSplash.splashFactory,
+              highlightColor: Colors.transparent,
+              hoverColor: Colors.transparent,
+              onTap: widget.onTap,
+              borderRadius: BorderRadius.circular(11),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 140),
+                constraints: BoxConstraints(minHeight: widget.minHeight),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 9,
+                ),
+                alignment: Alignment.centerLeft,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(11),
+                  color: widget.isBookmarked
+                      ? (_hovered
+                          ? const Color(0x454C9AFF)
+                          : const Color(0x334C9AFF))
+                      : (_hovered
+                          ? Colors.white.withValues(alpha: 0.12)
+                          : Colors.white.withValues(alpha: 0.06)),
+                  border: Border.all(
+                    color: _hovered && !widget.isBookmarked
+                        ? Colors.white.withValues(alpha: 0.36)
+                        : widget.borderColor,
+                  ),
+                ),
+                child: widget.child,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+

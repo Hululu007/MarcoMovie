@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marco_movie/core/models.dart';
+import 'package:marco_movie/ui/apple_theme.dart';
 import 'package:marco_movie/ui/desktop_player_window.dart';
 import 'package:marco_movie/ui/player_screen.dart';
 import 'package:marco_movie/ui/windows_appearance.dart';
@@ -492,4 +493,84 @@ void main() {
       await tester.pumpAndSettle();
     },
   );
+
+  testWidgets(
+    'WindowsDwmBridge syncs marco_movie/windows_dwm across theme/fullscreen changes and WinFrostedSurface honors reduceTransparency',
+    variant: windowsOnly,
+    (tester) async {
+      resetFrameNotifiers();
+      WindowsDwmBridge.resetForTesting();
+      GlassworkBackdrop.reduceTransparency.value = false;
+      addTearDown(() {
+        resetFrameNotifiers();
+        WindowsDwmBridge.resetForTesting();
+        GlassworkBackdrop.reduceTransparency.value = false;
+      });
+
+      const dwmChannel = MethodChannel('marco_movie/windows_dwm');
+      final dwmCalls = <Map<String, dynamic>>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(dwmChannel, (call) async {
+        if (call.method == 'syncAppearance') {
+          dwmCalls.add(
+            Map<String, dynamic>.from(call.arguments as Map<Object?, Object?>),
+          );
+        }
+        return true;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(dwmChannel, null);
+      });
+
+      final appearance = WindowsAppearance(Directory.systemTemp);
+      addTearDown(appearance.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (_, child) => WindowsAppearanceScope(
+            controller: appearance,
+            child: WindowsImmersiveFrame(child: child!),
+          ),
+          home: const Scaffold(
+            body: Center(
+              child: WinFrostedSurface(
+                key: ValueKey('test-frosted-surface'),
+                child: Text('Cinema Chrome'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Default Obsidian preset -> dark: true, fullscreen: false, Mica Alt (4).
+      expect(dwmCalls, isNotEmpty);
+      expect(dwmCalls.last['dark'], isTrue);
+      expect(dwmCalls.last['fullscreen'], isFalse);
+      expect(dwmCalls.last['backdrop'], 4);
+
+      // WinFrostedSurface enables BackdropFilter by default, and disables it when reduceTransparency is true.
+      BackdropFilter frostedBlur() => tester.widget<BackdropFilter>(
+            find.descendant(
+              of: find.byKey(const ValueKey('test-frosted-surface')),
+              matching: find.byType(BackdropFilter),
+            ),
+          );
+      expect(frostedBlur().enabled, isTrue);
+
+      GlassworkBackdrop.reduceTransparency.value = true;
+      await tester.pump();
+      expect(frostedBlur().enabled, isFalse);
+
+      // Entering fullscreen updates DWM corner preference via fullscreen: true.
+      WindowsImmersiveFrame.fullScreen.value = true;
+      await tester.pump();
+      expect(dwmCalls.last['fullscreen'], isTrue);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+  );
 }
+

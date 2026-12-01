@@ -64,6 +64,7 @@ class _WindowsImmersiveFrameState extends State<WindowsImmersiveFrame>
   bool _isFocused = true;
   bool _syncInFlight = false;
   bool _syncPending = false;
+  WindowsAppearance? _appearance;
 
   @override
   void initState() {
@@ -72,10 +73,33 @@ class _WindowsImmersiveFrameState extends State<WindowsImmersiveFrame>
     WindowsImmersiveFrame.fullScreen.addListener(_onFullScreenNotifierChanged);
     WindowsImmersiveFrame._fullScreenSyncRevision
         .addListener(_onFullScreenNotifierChanged);
+    WindowsImmersiveFrame.darkSurfaceDepth.addListener(_pushDwmState);
+    GlassworkBackdrop.reduceTransparency.addListener(_pushDwmState);
     if (widget.attachWindowListener) {
       windowManager.addListener(this);
       unawaited(_syncWindowState());
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _appearance = WindowsAppearanceScope.maybeOf(context);
+    _pushDwmState();
+  }
+
+  void _pushDwmState() {
+    if (!mounted) return;
+    final appearance = _appearance;
+    final dark = WindowsImmersiveFrame.darkSurfaceDepth.value > 0 ||
+        (appearance?.dark ?? true);
+    final opaque = GlassworkBackdrop.reduceTransparency.value ||
+        (appearance?.hasImage ?? false);
+    WindowsDwmBridge.sync(
+      dark: dark,
+      fullscreen: _isFullScreen,
+      backdrop: opaque ? 1 : 4,
+    );
   }
 
   void _onFullScreenNotifierChanged() {
@@ -83,6 +107,7 @@ class _WindowsImmersiveFrameState extends State<WindowsImmersiveFrame>
     if (mounted && _isFullScreen != full) {
       setState(() => _isFullScreen = full);
     }
+    _pushDwmState();
     if (!full && widget.attachWindowListener) {
       unawaited(_syncWindowState());
     }
@@ -105,6 +130,7 @@ class _WindowsImmersiveFrameState extends State<WindowsImmersiveFrame>
             _isFullScreen = full;
             _isMaximized = max;
           });
+          _pushDwmState();
         }
       } while (_syncPending && mounted);
     } catch (_) {
@@ -119,6 +145,8 @@ class _WindowsImmersiveFrameState extends State<WindowsImmersiveFrame>
         .removeListener(_onFullScreenNotifierChanged);
     WindowsImmersiveFrame._fullScreenSyncRevision
         .removeListener(_onFullScreenNotifierChanged);
+    WindowsImmersiveFrame.darkSurfaceDepth.removeListener(_pushDwmState);
+    GlassworkBackdrop.reduceTransparency.removeListener(_pushDwmState);
     if (widget.attachWindowListener) {
       windowManager.removeListener(this);
     }

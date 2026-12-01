@@ -607,13 +607,18 @@ void main() {
 
     for (final width in [720.0, 1024.0, 1280.0, 1680.0, 2100.0]) {
       testWidgets(
-        'top nav pill is adaptively centered at width $width',
+        'Apple TV floating sidebar adapts compact vs expanded width at $width',
         variant: TargetPlatformVariant.only(TargetPlatform.windows),
         (tester) async {
           await mountHome(tester, Size(width, 820));
-          final pillRect =
-              tester.getRect(find.byKey(const ValueKey('windows-top-nav-pill')));
-          expect((pillRect.center.dx - width / 2).abs(), lessThanOrEqualTo(1.5));
+          final sidebarRect = tester.getRect(
+            find.byKey(const ValueKey('windows-apple-tv-sidebar')),
+          );
+          expect(sidebarRect.left, closeTo(12.0, 1.5));
+          expect(
+            sidebarRect.width,
+            closeTo(width < 940 ? 76.0 : 212.0, 1.5),
+          );
           expect(tester.takeException(), isNull);
           await tester.pumpWidget(const SizedBox.shrink());
           await tester.pumpAndSettle();
@@ -622,10 +627,10 @@ void main() {
     }
 
     testWidgets(
-      'hero recommendations match history height and scale card count as window widens',
+      'hero spotlight stage matches history height, cycles featured works, and scales grid columns as window widens',
       variant: TargetPlatformVariant.only(TargetPlatform.windows),
       (tester) async {
-        // 1280px -> 2 hero cards side by side + equal-height history panel.
+        // 1280px -> Widescreen Spotlight Stage + equal-height Up-Next panel + spotlight cycling.
         await mountHome(tester, const Size(1280, 820));
         final card0At1280 =
             tester.getRect(find.byKey(const ValueKey('windows-hero-card-0')));
@@ -635,12 +640,16 @@ void main() {
         expect(card0At1280.height, closeTo(histAt1280.height, 0.5));
         expect(card0At1280.top, closeTo(histAt1280.top, 0.5));
         expect(card0At1280.bottom, closeTo(histAt1280.bottom, 0.5));
-        expect(find.byKey(const ValueKey('windows-hero-card-1')), findsOneWidget);
-        expect(find.byKey(const ValueKey('windows-hero-card-2')), findsNothing);
+        expect(find.text('精选剧集 1'), findsWidgets);
+        await tester.tap(
+          find.byKey(const ValueKey('windows-hero-spotlight-next')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('精选剧集 2'), findsWidgets);
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pumpAndSettle();
 
-        // 1680px -> 3 hero cards side by side + equal-height history panel.
+        // 1680px -> Spotlight Stage + equal-height Up-Next panel + wider editorial grid.
         await mountHome(tester, const Size(1680, 900));
         final card0At1680 =
             tester.getRect(find.byKey(const ValueKey('windows-hero-card-0')));
@@ -648,15 +657,20 @@ void main() {
           find.byKey(const ValueKey('windows-continue-watching-card')),
         );
         expect(card0At1680.height, closeTo(histAt1680.height, 0.5));
-        expect(find.byKey(const ValueKey('windows-hero-card-2')), findsOneWidget);
-        expect(find.byKey(const ValueKey('windows-hero-card-3')), findsNothing);
+        expect(card0At1680.width, greaterThan(card0At1280.width + 200));
         await _maybeCapture(tester, 'home-wide-1680');
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pumpAndSettle();
 
-        // 2100px -> 4 hero cards side by side instead of stretching 1 card.
+        // 2100px -> Spotlight Stage + equal-height Up-Next panel without layout exceptions.
         await mountHome(tester, const Size(2100, 960));
-        expect(find.byKey(const ValueKey('windows-hero-card-3')), findsOneWidget);
+        final card0At2100 =
+            tester.getRect(find.byKey(const ValueKey('windows-hero-card-0')));
+        final histAt2100 = tester.getRect(
+          find.byKey(const ValueKey('windows-continue-watching-card')),
+        );
+        expect(card0At2100.height, closeTo(histAt2100.height, 0.5));
+        expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pumpAndSettle();
       },

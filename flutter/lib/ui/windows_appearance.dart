@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'apple_theme.dart';
 import '../core/windows_appearance_preferences.dart';
@@ -418,6 +421,60 @@ class WindowsAppearanceScope extends InheritedNotifier<WindowsAppearance> {
   static WindowsAppearance of(BuildContext context) => maybeOf(context)!;
 }
 
+/// Native Windows 11 DWM bridge synchronizing immersive dark mode, rounded
+/// window corners, caption/border colors, and Mica Alt system backdrop.
+class WindowsDwmBridge {
+  static const MethodChannel _channel =
+      MethodChannel('marco_movie/windows_dwm');
+  static (bool, bool, int)? _lastSynced;
+
+  @visibleForTesting
+  static void resetForTesting() => _lastSynced = null;
+
+  static void sync({
+    required bool dark,
+    bool fullscreen = false,
+    int backdrop = 4,
+  }) {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows) return;
+    final next = (dark, fullscreen, backdrop);
+    if (_lastSynced == next) return;
+    _lastSynced = next;
+    unawaited(
+      _channel.invokeMethod<Object?>('syncAppearance', <String, Object>{
+        'dark': dark,
+        'fullscreen': fullscreen,
+        'backdrop': backdrop,
+      }).catchError((Object _) => null),
+    );
+  }
+}
+
+/// Shared ambient color bloom projected by the active featured title onto
+/// [WindowsBackdrop], giving the Apple TV shell subtle atmospheric depth.
+class WindowsAmbientAura {
+  static final ValueNotifier<Color?> color = ValueNotifier<Color?>(null);
+
+  static Color paletteForTitle(String seed) {
+    if (seed.trim().isEmpty) return const Color(0xFF2E5EA8);
+    var hash = 2166136261;
+    for (final unit in seed.codeUnits) {
+      hash ^= unit;
+      hash = (hash * 16777619) & 0x7FFFFFFF;
+    }
+    const palette = <Color>[
+      Color(0xFF2B62C9),
+      Color(0xFF1F7A8C),
+      Color(0xFF5A4FCF),
+      Color(0xFF9B4D74),
+      Color(0xFF2D6A4F),
+      Color(0xFFB5653B),
+      Color(0xFF3A5A9B),
+    ];
+    return palette[hash % palette.length];
+  }
+}
+
 class WindowsAppearanceHost extends StatefulWidget {
   final Directory directory;
   final Widget child;
@@ -433,18 +490,31 @@ class _WindowsAppearanceHostState extends State<WindowsAppearanceHost> {
   void initState() {
     super.initState();
     WindowsAppearancePreferences.revision.addListener(_reload);
-    controller.load().catchError((Object _) {
+    controller.addListener(_syncNativeDwm);
+    GlassworkBackdrop.reduceTransparency.addListener(_syncNativeDwm);
+    controller.load().then((_) => _syncNativeDwm()).catchError((Object _) {
       // An unavailable preference store must not prevent the app from opening.
     });
   }
 
   void _reload() {
-    controller.load().catchError((Object _) {});
+    controller.load().then((_) => _syncNativeDwm()).catchError((Object _) {});
+  }
+
+  void _syncNativeDwm() {
+    if (!mounted) return;
+    final opaque = GlassworkBackdrop.reduceTransparency.value;
+    WindowsDwmBridge.sync(
+      dark: controller.dark,
+      backdrop: opaque || controller.hasImage ? 1 : 4,
+    );
   }
 
   @override
   void dispose() {
     WindowsAppearancePreferences.revision.removeListener(_reload);
+    controller.removeListener(_syncNativeDwm);
+    GlassworkBackdrop.reduceTransparency.removeListener(_syncNativeDwm);
     controller.dispose();
     super.dispose();
   }
@@ -456,25 +526,101 @@ class _WindowsAppearanceHostState extends State<WindowsAppearanceHost> {
         animation: controller,
         builder: (context, _) {
           final dark = controller.dark;
+          const fontStack = <String>[
+            'Segoe UI Variable',
+            'Segoe UI',
+            'Microsoft YaHei UI',
+            'PingFang SC',
+            'sans-serif',
+          ];
           final scheme = ColorScheme.fromSeed(
               seedColor: dark
-                  ? const Color(0xFF4C9AFF)
+                  ? const Color(0xFF549DFF)
                   : const Color(0xFF2563EB),
               brightness: dark ? Brightness.dark : Brightness.light);
-          final theme = Theme.of(context).copyWith(
+          final baseTheme = Theme.of(context);
+          final theme = baseTheme.copyWith(
             brightness: dark ? Brightness.dark : Brightness.light,
             colorScheme: scheme,
             scaffoldBackgroundColor: Colors.transparent,
-            textTheme: Theme.of(context).textTheme.apply(
-                bodyColor: scheme.onSurface, displayColor: scheme.onSurface),
+            splashFactory: NoSplash.splashFactory,
+            splashColor: Colors.transparent,
+            highlightColor: Colors.transparent,
+            hoverColor: dark
+                ? Colors.white.withValues(alpha: 0.06)
+                : const Color(0x0A0F172A),
+            dividerColor: dark
+                ? Colors.white.withValues(alpha: 0.08)
+                : const Color(0x140F172A),
+            tooltipTheme: TooltipThemeData(
+              waitDuration: const Duration(milliseconds: 420),
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+              decoration: BoxDecoration(
+                color: dark
+                    ? const Color(0xF0111620)
+                    : const Color(0xF218212F),
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.14),
+                  width: 0.8,
+                ),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x40000000),
+                    blurRadius: 14,
+                    offset: Offset(0, 5),
+                  ),
+                ],
+              ),
+              textStyle: const TextStyle(
+                fontFamily: 'Segoe UI Variable',
+                fontFamilyFallback: fontStack,
+                color: Colors.white,
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            scrollbarTheme: ScrollbarThemeData(
+              thickness: WidgetStateProperty.resolveWith(
+                (states) => states.contains(WidgetState.hovered) ? 6.0 : 4.0,
+              ),
+              radius: const Radius.circular(999),
+              thumbColor: WidgetStateProperty.resolveWith(
+                (states) => (dark ? Colors.white : const Color(0xFF0F172A))
+                    .withValues(
+                        alpha:
+                            states.contains(WidgetState.hovered) ? 0.34 : 0.16),
+              ),
+            ),
+            popupMenuTheme: PopupMenuThemeData(
+              color: dark ? const Color(0xF2151B26) : const Color(0xF8FFFFFF),
+              surfaceTintColor: Colors.transparent,
+              elevation: 14,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: BorderSide(
+                  color: dark
+                      ? Colors.white.withValues(alpha: 0.12)
+                      : const Color(0x180F172A),
+                ),
+              ),
+            ),
+            textTheme: baseTheme.textTheme.apply(
+              fontFamily: 'Segoe UI Variable',
+              fontFamilyFallback: fontStack,
+              bodyColor: scheme.onSurface,
+              displayColor: scheme.onSurface,
+            ),
           );
           return Theme(
               data: theme,
               child: DefaultTextStyle(
                   style: TextStyle(
-                      fontFamily: 'Microsoft YaHei UI',
+                      fontFamily: 'Segoe UI Variable',
+                      fontFamilyFallback: fontStack,
                       color: scheme.onSurface,
-                      fontSize: 14),
+                      fontSize: 14,
+                      letterSpacing: -0.05),
                   child: widget.child));
         },
       ));
@@ -492,16 +638,16 @@ bool winDark(BuildContext context) =>
     WindowsAppearanceScope.of(context).dark;
 
 Color winInk(BuildContext context) => winDark(context)
-    ? const Color(0xFFF3F5F8)
-    : const Color(0xFF18212F);
+    ? const Color(0xFFF5F7FA)
+    : const Color(0xFF141C28);
 Color winMuted(BuildContext context) => winDark(context)
-    ? const Color(0xFFA2AEBF)
+    ? const Color(0xFFA6B3C5)
     : const Color(0xFF536073);
 Color winAccent(BuildContext context) => winDark(context)
-    ? const Color(0xFF4C9AFF)
+    ? const Color(0xFF549DFF)
     : const Color(0xFF2563EB);
 Color winSurfaceBorder(BuildContext context) => winDark(context)
-    ? const Color(0x18FFFFFF)
+    ? const Color(0x1CFFFFFF)
     : const Color(0x160F172A);
 
 class WindowsBackdrop extends StatelessWidget {
@@ -552,11 +698,41 @@ class WindowsBackdrop extends StatelessWidget {
                         SoftGradient(preset: a.preset))
                 : SoftGradient(preset: a.preset)),
       ))),
+      if (!a.hasImage)
+        ValueListenableBuilder<Color?>(
+          valueListenable: WindowsAmbientAura.color,
+          builder: (context, aura, _) {
+            final target = aura ??
+                (a.dark ? a.preset.colors[1] : const Color(0xFFDCE6F7));
+            return TweenAnimationBuilder<Color?>(
+              tween: ColorTween(end: target),
+              duration: const Duration(milliseconds: 420),
+              curve: Curves.easeOutCubic,
+              builder: (context, resolved, _) {
+                final c = resolved ?? target;
+                return IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: RadialGradient(
+                        center: const Alignment(-0.35, -0.78),
+                        radius: 1.38,
+                        colors: [
+                          c.withValues(alpha: a.dark ? 0.22 : 0.14),
+                          c.withValues(alpha: 0.0),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            );
+          },
+        ),
       if (a.hasImage || a.mode != 'auto' || a.brightness < .85)
         ColoredBox(
             color: a.dark
-                ? Colors.black.withValues(alpha: .68)
-                : Colors.white.withValues(alpha: .78)),
+                ? Colors.black.withValues(alpha: .64)
+                : Colors.white.withValues(alpha: .76)),
       child,
     ]);
   }
@@ -569,24 +745,136 @@ class SoftGradient extends StatelessWidget {
   Widget build(BuildContext context) => DecoratedBox(
         decoration: BoxDecoration(
           gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [preset.colors[0], preset.colors[2]],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [preset.colors[0], preset.colors[2], preset.colors[3]],
+            stops: const [0.0, 0.56, 1.0],
           ),
         ),
         child: DecoratedBox(
           decoration: BoxDecoration(
             gradient: RadialGradient(
-              center: const Alignment(0.0, -1.15),
-              radius: 1.35,
+              center: const Alignment(0.18, -1.12),
+              radius: 1.42,
               colors: [
-                preset.colors[1].withValues(alpha: preset.dark ? 0.55 : 0.45),
+                preset.colors[1].withValues(alpha: preset.dark ? 0.62 : 0.48),
                 preset.colors[1].withValues(alpha: 0),
               ],
             ),
           ),
         ),
       );
+}
+
+/// Bounded real-blur frosted optical glass used exclusively for Layer-1/Layer-3
+/// chrome (Apple TV Floating Sidebar, Modal Sheets, and Context Menus).
+class WinFrostedSurface extends StatelessWidget {
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+  final double radius;
+  final double blurSigma;
+  final bool forceDark;
+  final List<BoxShadow>? shadows;
+
+  const WinFrostedSurface({
+    super.key,
+    required this.child,
+    this.padding = EdgeInsets.zero,
+    this.radius = 20,
+    this.blurSigma = 26,
+    this.forceDark = false,
+    this.shadows,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: Listenable.merge([
+        GlassworkBackdrop.reduceTransparency,
+        GlassworkBackdrop.intensity,
+      ]),
+      builder: (context, _) {
+        final isDark = forceDark || winDark(context);
+        final opaque = GlassworkBackdrop.reduceTransparency.value ||
+            MediaQuery.highContrastOf(context) ||
+            GlassworkBackdrop.intensity.value <= 0.02;
+        final shape = ContinuousRectangleBorder(
+          borderRadius: BorderRadius.circular(radius * 1.45),
+        );
+        final baseColor = opaque
+            ? (isDark ? const Color(0xFF141821) : const Color(0xFFF9FAFC))
+            : (isDark
+                ? const Color(0xFF121722).withValues(
+                    alpha: 0.76 + 0.12 * GlassworkBackdrop.intensity.value,
+                  )
+                : const Color(0xFFFDFEFF).withValues(
+                    alpha: 0.78 + 0.12 * GlassworkBackdrop.intensity.value,
+                  ));
+        final effectiveShadows = shadows ??
+            <BoxShadow>[
+              BoxShadow(
+                color: Colors.black.withValues(alpha: isDark ? 0.42 : 0.10),
+                blurRadius: 32,
+                spreadRadius: -2,
+                offset: const Offset(0, 14),
+              ),
+            ];
+        return RepaintBoundary(
+          child: DecoratedBox(
+            decoration: ShapeDecoration(
+              shape: shape,
+              shadows: effectiveShadows,
+            ),
+            child: ClipPath(
+              clipper: ShapeBorderClipper(shape: shape),
+              child: BackdropFilter(
+                enabled: !opaque,
+                filter: ui.ImageFilter.blur(
+                  sigmaX: blurSigma,
+                  sigmaY: blurSigma,
+                ),
+                child: DecoratedBox(
+                  decoration: ShapeDecoration(
+                    color: baseColor,
+                    shape: ContinuousRectangleBorder(
+                      borderRadius: BorderRadius.circular(radius * 1.45),
+                      side: BorderSide(
+                        color: isDark
+                            ? Colors.white.withValues(alpha: 0.13)
+                            : const Color(0x180F172A),
+                        width: 1.0,
+                      ),
+                    ),
+                  ),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Colors.white
+                              .withValues(alpha: isDark ? 0.055 : 0.42),
+                          Colors.white.withValues(alpha: 0.0),
+                        ],
+                        stops: const [0.0, 0.36],
+                      ),
+                    ),
+                    child: Padding(
+                      padding: padding,
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: child,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
 }
 
 class WinPanel extends StatelessWidget {
@@ -611,96 +899,735 @@ class WinPanel extends StatelessWidget {
     final opaque = GlassworkBackdrop.reduceTransparency.value ||
         MediaQuery.highContrastOf(context) ||
         GlassworkBackdrop.intensity.value <= .02;
-    return ClipRRect(
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(radius),
+        boxShadow: [
+          BoxShadow(
+            color: isDark
+                ? const Color(0x36000000)
+                : const Color(0x0C0F172A),
+            blurRadius: 22,
+            spreadRadius: -2,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: ClipRRect(
         borderRadius: BorderRadius.circular(radius),
         child: BackdropFilter(
           enabled: false,
           filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
           child: Container(
-              padding: padding,
+            decoration: BoxDecoration(
+              color: opaque
+                  ? (isDark
+                      ? const Color(0xFF161B24)
+                      : const Color(0xFFFFFFFF))
+                  : isDark
+                      ? const Color(0xFF141923).withValues(
+                          alpha: .86 + .08 * GlassworkBackdrop.intensity.value)
+                      : Colors.white.withValues(
+                          alpha: .82 + .11 * GlassworkBackdrop.intensity.value),
+              borderRadius: BorderRadius.circular(radius),
+              border: Border.all(
+                color: isDark
+                    ? Colors.white.withValues(alpha: .11)
+                    : const Color(0x160F172A),
+              ),
+            ),
+            child: DecoratedBox(
               decoration: BoxDecoration(
-                color: opaque
-                    ? (isDark
-                        ? const Color(0xFF171B22)
-                        : const Color(0xFFFFFFFF))
-                    : isDark
-                        ? const Color(0xFF151921).withValues(
-                            alpha:
-                                .86 + .08 * GlassworkBackdrop.intensity.value)
-                        : Colors.white.withValues(
-                            alpha:
-                                .80 + .12 * GlassworkBackdrop.intensity.value),
                 borderRadius: BorderRadius.circular(radius),
-                border: Border.all(
-                  color: isDark
-                      ? Colors.white.withValues(alpha: .09)
-                      : const Color(0x160F172A),
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Colors.white.withValues(alpha: isDark ? 0.04 : 0.35),
+                    Colors.white.withValues(alpha: 0.0),
+                  ],
+                  stops: const [0.0, 0.42],
                 ),
               ),
-              child: Material(type: MaterialType.transparency, child: child)),
-        ));
+              child: Padding(
+                padding: padding,
+                child: Material(type: MaterialType.transparency, child: child),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
-class WinButton extends StatelessWidget {
+class WinButton extends StatefulWidget {
   final String label;
   final VoidCallback? onPressed;
   final IconData? icon;
   final bool selected;
   final Color? foregroundColor;
-  const WinButton(this.label,
-      {super.key, required this.onPressed, this.icon, this.selected = false, this.foregroundColor});
+  final bool compact;
+  final bool expand;
+  const WinButton(
+    this.label, {
+    super.key,
+    required this.onPressed,
+    this.icon,
+    this.selected = false,
+    this.foregroundColor,
+    this.compact = false,
+    this.expand = false,
+  });
+
+  @override
+  State<WinButton> createState() => _WinButtonState();
+}
+
+class _WinButtonState extends State<WinButton> {
+  bool _hovered = false;
+  bool _pressed = false;
+
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<bool>(
       valueListenable: GlassworkBackdrop.reduceTransparency,
       builder: (context, opaque, _) {
         final isDark = winDark(context);
-        final activeBg = isDark
-            ? (opaque
-                ? const Color(0xFF283244)
-                : const Color(0xFF253042).withValues(alpha: .94))
-            : (opaque
-                ? const Color(0xFF18212F)
-                : const Color(0xFF18212F).withValues(alpha: .92));
+        final enabled = widget.onPressed != null;
+        final accent = winAccent(context);
+        final Color bg;
+        if (widget.selected) {
+          bg = isDark
+              ? (opaque
+                  ? const Color(0xFF26344B)
+                  : (_hovered
+                      ? const Color(0xFF2D3F5C).withValues(alpha: .96)
+                      : const Color(0xFF24334A).withValues(alpha: .94)))
+              : (opaque
+                  ? const Color(0xFF182232)
+                  : (_hovered
+                      ? const Color(0xFF202D42).withValues(alpha: .96)
+                      : const Color(0xFF162030).withValues(alpha: .92)));
+        } else if (_hovered && enabled) {
+          bg = isDark
+              ? Colors.white.withValues(alpha: 0.085)
+              : const Color(0x0F0F172A);
+        } else {
+          bg = Colors.transparent;
+        }
+        final borderSide = widget.selected
+            ? BorderSide(
+                color: isDark
+                    ? accent.withValues(alpha: 0.42)
+                    : Colors.white.withValues(alpha: 0.16),
+              )
+            : (_hovered && enabled
+                ? BorderSide(
+                    color: isDark
+                        ? Colors.white.withValues(alpha: 0.12)
+                        : const Color(0x140F172A),
+                  )
+                : BorderSide.none);
         const activeFg = Colors.white;
-        return TextButton(
-          onPressed: onPressed,
-          style: TextButton.styleFrom(
-              foregroundColor:
-                  foregroundColor ?? (selected ? activeFg : winInk(context)),
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              backgroundColor: selected ? activeBg : Colors.transparent,
-              overlayColor: isDark
-                  ? Colors.white.withValues(alpha: .08)
-                  : const Color(0x0E0F172A),
-              side: selected
-                  ? BorderSide(
-                      color: isDark
-                          ? Colors.white.withValues(alpha: .14)
-                          : Colors.transparent,
-                    )
-                  : BorderSide.none,
-              shape: const StadiumBorder(),
-              minimumSize: const Size(40, 40)),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            if (icon != null) ...[
-              Icon(icon, size: 16),
-              const SizedBox(width: 7)
-            ],
-            Flexible(
-              child: Text(
-                label,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+        final fg = widget.foregroundColor ??
+            (widget.selected ? activeFg : winInk(context));
+
+        return MouseRegion(
+          onEnter: (_) {
+            if (!_hovered) setState(() => _hovered = true);
+          },
+          onExit: (_) {
+            if (_hovered || _pressed) {
+              setState(() {
+                _hovered = false;
+                _pressed = false;
+              });
+            }
+          },
+          child: Listener(
+            onPointerDown: enabled
+                ? (_) {
+                    if (!_pressed) setState(() => _pressed = true);
+                  }
+                : null,
+            onPointerUp: enabled
+                ? (_) {
+                    if (_pressed) setState(() => _pressed = false);
+                  }
+                : null,
+            onPointerCancel: enabled
+                ? (_) {
+                    if (_pressed) setState(() => _pressed = false);
+                  }
+                : null,
+            child: AnimatedScale(
+              scale: _pressed && enabled ? 0.978 : 1.0,
+              duration: const Duration(milliseconds: 110),
+              curve: Curves.easeOutCubic,
+              child: TextButton(
+                onPressed: widget.onPressed,
+                style: TextButton.styleFrom(
+                  splashFactory: NoSplash.splashFactory,
+                  foregroundColor: fg,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: widget.compact ? 12 : 15,
+                    vertical: widget.compact ? 8 : 10,
+                  ),
+                  backgroundColor: bg,
+                  overlayColor: Colors.transparent,
+                  side: borderSide,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                  minimumSize: Size(36, widget.compact ? 32 : 36),
+                ),
+                child: Row(
+                  mainAxisSize:
+                      widget.expand ? MainAxisSize.max : MainAxisSize.min,
+                  children: [
+                    if (widget.icon != null) ...[
+                      Icon(widget.icon, size: 15.5),
+                      const SizedBox(width: 7),
+                    ],
+                    Flexible(
+                      child: Text(
+                        widget.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: widget.compact ? 12.8 : 13.4,
+                          fontWeight:
+                              widget.selected ? FontWeight.w600 : FontWeight.w500,
+                          letterSpacing: -0.05,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            )
-          ]),
+            ),
+          ),
         );
       });
+}
+
+/// Apple TV / macOS-inspired segmented control bar with subtle glass track.
+class WinSegmentedBar<T> extends StatelessWidget {
+  final List<(T, String, IconData?)> items;
+  final T selected;
+  final ValueChanged<T> onSelect;
+
+  const WinSegmentedBar({
+    super.key,
+    required this.items,
+    required this.selected,
+    required this.onSelect,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = winDark(context);
+    return Container(
+      padding: const EdgeInsets.all(3.5),
+      decoration: BoxDecoration(
+        color: isDark
+            ? Colors.white.withValues(alpha: 0.055)
+            : const Color(0x0D0F172A),
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(color: winSurfaceBorder(context)),
+      ),
+      child: Wrap(
+        spacing: 3,
+        runSpacing: 3,
+        children: [
+          for (final item in items)
+            _WinSegmentItem(
+              label: item.$2,
+              icon: item.$3,
+              selected: item.$1 == selected,
+              onTap: () => onSelect(item.$1),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _WinSegmentItem extends StatefulWidget {
+  final String label;
+  final IconData? icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _WinSegmentItem({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.icon,
+  });
+
+  @override
+  State<_WinSegmentItem> createState() => _WinSegmentItemState();
+}
+
+class _WinSegmentItemState extends State<_WinSegmentItem> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = winDark(context);
+    final selectedBg = isDark
+        ? const Color(0xFF283852)
+        : Colors.white;
+    final selectedShadow = widget.selected
+        ? <BoxShadow>[
+            BoxShadow(
+              color: Colors.black.withValues(alpha: isDark ? 0.30 : 0.08),
+              blurRadius: 8,
+              offset: const Offset(0, 2),
+            ),
+          ]
+        : const <BoxShadow>[];
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          splashFactory: NoSplash.splashFactory,
+          highlightColor: Colors.transparent,
+          hoverColor: Colors.transparent,
+          borderRadius: BorderRadius.circular(9.5),
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 150),
+            curve: Curves.easeOutCubic,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7.5),
+            decoration: BoxDecoration(
+              color: widget.selected
+                  ? selectedBg
+                  : (_hovered
+                      ? (isDark
+                          ? Colors.white.withValues(alpha: 0.06)
+                          : const Color(0x080F172A))
+                      : Colors.transparent),
+              borderRadius: BorderRadius.circular(9.5),
+              border: widget.selected
+                  ? Border.all(
+                      color: isDark
+                          ? Colors.white.withValues(alpha: 0.14)
+                          : const Color(0x140F172A),
+                    )
+                  : null,
+              boxShadow: selectedShadow,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (widget.icon != null) ...[
+                  Icon(
+                    widget.icon,
+                    size: 14,
+                    color: widget.selected
+                        ? (isDark ? Colors.white : winInk(context))
+                        : winMuted(context),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                Text(
+                  widget.label,
+                  style: TextStyle(
+                    color: widget.selected
+                        ? (isDark ? Colors.white : winInk(context))
+                        : winMuted(context),
+                    fontSize: 13,
+                    fontWeight:
+                        widget.selected ? FontWeight.w600 : FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Apple TV+ inspired interactive cinema poster wrapper:
+/// - Smooth 170ms hover lift (`1.03x`) & press spring (`0.985x`)
+/// - Hover drop shadow bloom & luminous specular border
+/// - Optional hover-revealed Apple TV circular play badge
+/// - Zero Material ripple (`NoSplash.splashFactory`) while preserving keyboard focus
+class WinHoverPosterCard extends StatefulWidget {
+  final Key? inkKey;
+  final double aspectRatio;
+  final Key? aspectKey;
+  final double radius;
+  final Widget media;
+  final Widget? overlay;
+  final String title;
+  final String? subtitle;
+  final Widget? trailingFooter;
+  final bool showHoverPlayBadge;
+  final VoidCallback onTap;
+  final GestureTapDownCallback? onSecondaryTapDown;
+
+  const WinHoverPosterCard({
+    super.key,
+    this.inkKey,
+    this.aspectRatio = 2 / 3,
+    this.aspectKey,
+    this.radius = 14,
+    required this.media,
+    this.overlay,
+    required this.title,
+    this.subtitle,
+    this.trailingFooter,
+    this.showHoverPlayBadge = true,
+    required this.onTap,
+    this.onSecondaryTapDown,
+  });
+
+  @override
+  State<WinHoverPosterCard> createState() => _WinHoverPosterCardState();
+}
+
+class _WinHoverPosterCardState extends State<WinHoverPosterCard> {
+  bool _hovered = false;
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = winDark(context);
+    final accent = winAccent(context);
+    final scale = _pressed ? 0.984 : (_hovered ? 1.03 : 1.0);
+    final cardContent = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        AnimatedScale(
+          scale: scale,
+          duration: const Duration(milliseconds: 175),
+          curve: Curves.easeOutCubic,
+          child: AspectRatio(
+            key: widget.aspectKey,
+            aspectRatio: widget.aspectRatio,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 175),
+              curve: Curves.easeOutCubic,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(widget.radius),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(
+                      alpha: _hovered
+                          ? (isDark ? 0.56 : 0.22)
+                          : (isDark ? 0.30 : 0.09),
+                    ),
+                    blurRadius: _hovered ? 26 : 14,
+                    spreadRadius: _hovered ? 1 : -2,
+                    offset: Offset(0, _hovered ? 12 : 6),
+                  ),
+                ],
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(widget.radius),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    widget.media,
+                    if (widget.showHoverPlayBadge)
+                      AnimatedOpacity(
+                        opacity: _hovered ? 1.0 : 0.0,
+                        duration: const Duration(milliseconds: 160),
+                        child: IgnorePointer(
+                          child: DecoratedBox(
+                            decoration: const BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  Color(0x00000000),
+                                  Color(0x6606090F),
+                                ],
+                                stops: [0.45, 1.0],
+                              ),
+                            ),
+                            child: Align(
+                              alignment: Alignment.bottomRight,
+                              child: Padding(
+                                padding: const EdgeInsets.all(10),
+                                child: Container(
+                                  width: 32,
+                                  height: 32,
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withValues(alpha: 0.94),
+                                    shape: BoxShape.circle,
+                                    boxShadow: const [
+                                      BoxShadow(
+                                        color: Color(0x52000000),
+                                        blurRadius: 10,
+                                        offset: Offset(0, 3),
+                                      ),
+                                    ],
+                                  ),
+                                  child: const Icon(
+                                    CupertinoIcons.play_fill,
+                                    size: 14,
+                                    color: Color(0xFF0E1522),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (widget.overlay != null) widget.overlay!,
+                    IgnorePointer(
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 160),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(widget.radius),
+                          border: Border.all(
+                            color: _hovered
+                                ? (isDark
+                                    ? Colors.white.withValues(alpha: 0.38)
+                                    : accent.withValues(alpha: 0.48))
+                                : winSurfaceBorder(context),
+                            width: _hovered ? 1.25 : 1.0,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                widget.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: _hovered && isDark ? Colors.white : winInk(context),
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13.8,
+                  letterSpacing: -0.1,
+                ),
+              ),
+            ),
+            if (widget.trailingFooter != null) widget.trailingFooter!,
+          ],
+        ),
+        if (widget.subtitle != null && widget.subtitle!.isNotEmpty) ...[
+          const SizedBox(height: 3),
+          Text(
+            widget.subtitle!,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: winMuted(context),
+              fontSize: 11.4,
+            ),
+          ),
+        ],
+      ],
+    );
+
+    final interactive = MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() {
+        _hovered = false;
+        _pressed = false;
+      }),
+      child: Listener(
+        onPointerDown: (_) => setState(() => _pressed = true),
+        onPointerUp: (_) => setState(() => _pressed = false),
+        onPointerCancel: (_) => setState(() => _pressed = false),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: widget.inkKey,
+            splashFactory: NoSplash.splashFactory,
+            highlightColor: Colors.transparent,
+            hoverColor: Colors.transparent,
+            borderRadius: BorderRadius.circular(widget.radius),
+            onTap: widget.onTap,
+            child: cardContent,
+          ),
+        ),
+      ),
+    );
+
+    if (widget.onSecondaryTapDown != null) {
+      return GestureDetector(
+        onSecondaryTapDown: widget.onSecondaryTapDown,
+        child: interactive,
+      );
+    }
+    return interactive;
+  }
+}
+
+class WinContextMenuItem<T> {
+  final T value;
+  final String label;
+  final IconData? icon;
+  final bool destructive;
+
+  const WinContextMenuItem({
+    required this.value,
+    required this.label,
+    this.icon,
+    this.destructive = false,
+  });
+}
+
+/// Shows a desktop frosted-glass context flyout anchored at [globalPosition],
+/// replacing raw Material `showMenu` popups on Windows.
+Future<T?> showWinGlassContextMenu<T>({
+  required BuildContext context,
+  required Offset globalPosition,
+  required List<WinContextMenuItem<T>> items,
+}) {
+  if (items.isEmpty) return Future<T?>.value(null);
+  return showGeneralDialog<T>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: '关闭快捷菜单',
+    barrierColor: Colors.transparent,
+    transitionDuration: const Duration(milliseconds: 135),
+    pageBuilder: (dialogCtx, _, __) {
+      final screen = MediaQuery.sizeOf(dialogCtx);
+      const menuWidth = 196.0;
+      final estHeight = items.length * 40.0 + 14.0;
+      final left = globalPosition.dx
+          .clamp(12.0, math.max(12.0, screen.width - menuWidth - 12.0))
+          .toDouble();
+      final top = globalPosition.dy
+          .clamp(38.0, math.max(38.0, screen.height - estHeight - 12.0))
+          .toDouble();
+      return Stack(
+        children: [
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTap: () => Navigator.of(dialogCtx).pop(),
+              onSecondaryTap: () => Navigator.of(dialogCtx).pop(),
+            ),
+          ),
+          Positioned(
+            left: left,
+            top: top,
+            width: menuWidth,
+            child: WinFrostedSurface(
+              radius: 14,
+              blurSigma: 24,
+              forceDark: true,
+              padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 6),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final item in items)
+                    _WinContextMenuRow<T>(
+                      item: item,
+                      onSelect: () => Navigator.of(dialogCtx).pop(item.value),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+    transitionBuilder: (_, anim, __, child) {
+      final curved = CurvedAnimation(parent: anim, curve: Curves.easeOutCubic);
+      return FadeTransition(
+        opacity: curved,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
+          alignment: Alignment.topLeft,
+          child: child,
+        ),
+      );
+    },
+  );
+}
+
+class _WinContextMenuRow<T> extends StatefulWidget {
+  final WinContextMenuItem<T> item;
+  final VoidCallback onSelect;
+
+  const _WinContextMenuRow({
+    required this.item,
+    required this.onSelect,
+  });
+
+  @override
+  State<_WinContextMenuRow<T>> createState() => _WinContextMenuRowState<T>();
+}
+
+class _WinContextMenuRowState<T> extends State<_WinContextMenuRow<T>> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = widget.item.destructive
+        ? const Color(0xFFFF6B6B)
+        : const Color(0xFFF3F6FA);
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          splashFactory: NoSplash.splashFactory,
+          highlightColor: Colors.transparent,
+          hoverColor: Colors.transparent,
+          borderRadius: BorderRadius.circular(9),
+          onTap: widget.onSelect,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8.5),
+            decoration: BoxDecoration(
+              color: _hovered
+                  ? (widget.item.destructive
+                      ? const Color(0x2EFF453A)
+                      : Colors.white.withValues(alpha: 0.10))
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(9),
+            ),
+            child: Row(
+              children: [
+                if (widget.item.icon != null) ...[
+                  Icon(widget.item.icon, size: 15, color: fg),
+                  const SizedBox(width: 9),
+                ],
+                Expanded(
+                  child: Text(
+                    widget.item.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: fg,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 bool usesWindowsAppearance(BuildContext context) =>
@@ -737,14 +1664,15 @@ class WinSettingsGroup extends StatelessWidget {
         children: [
           if (header?.isNotEmpty ?? false)
             Padding(
-                padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+                padding: const EdgeInsets.fromLTRB(4, 0, 4, 9),
                 child: Text(header!,
                     style: TextStyle(
-                        color: winInk(context),
-                        fontSize: 15,
+                        color: winMuted(context),
+                        fontSize: 12.5,
+                        letterSpacing: 0.2,
                         fontWeight: FontWeight.w600))),
           WinPanel(
-              radius: 20,
+              radius: 16,
               padding: EdgeInsets.zero,
               child: Column(children: [
                 for (var i = 0; i < children.length; i++) ...[
@@ -753,13 +1681,13 @@ class WinSettingsGroup extends StatelessWidget {
                         height: 1,
                         indent: 18,
                         endIndent: 18,
-                        color: winMuted(context).withValues(alpha: .12)),
+                        color: winMuted(context).withValues(alpha: .11)),
                   children[i],
                 ],
               ])),
           if (footer?.isNotEmpty ?? false)
             Padding(
-                padding: const EdgeInsets.fromLTRB(4, 9, 4, 0),
+                padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
                 child: Text(footer!,
                     style: TextStyle(
                         color: winMuted(context), fontSize: 12, height: 1.5))),
@@ -767,7 +1695,7 @@ class WinSettingsGroup extends StatelessWidget {
       );
 }
 
-class WinSettingsRow extends StatelessWidget {
+class WinSettingsRow extends StatefulWidget {
   final String title;
   final String? subtitle;
   final String? value;
@@ -784,69 +1712,111 @@ class WinSettingsRow extends StatelessWidget {
       this.trailing,
       this.onTap,
       this.titleColor});
+
   @override
-  Widget build(BuildContext context) => Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(18),
-        child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+  State<WinSettingsRow> createState() => _WinSettingsRowState();
+}
+
+class _WinSettingsRowState extends State<WinSettingsRow> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = winDark(context);
+    final interactive = widget.onTap != null;
+    return MouseRegion(
+      cursor: interactive ? SystemMouseCursors.click : MouseCursor.defer,
+      onEnter: interactive ? (_) => setState(() => _hovered = true) : null,
+      onExit: interactive ? (_) => setState(() => _hovered = false) : null,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          splashFactory: NoSplash.splashFactory,
+          highlightColor: Colors.transparent,
+          hoverColor: Colors.transparent,
+          onTap: widget.onTap,
+          borderRadius: BorderRadius.circular(15),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 130),
+            color: _hovered && interactive
+                ? (isDark
+                    ? Colors.white.withValues(alpha: 0.045)
+                    : const Color(0x070F172A))
+                : Colors.transparent,
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13.5),
             child: LayoutBuilder(builder: (context, box) {
               final narrow = box.maxWidth < 520;
               return Row(children: [
-                if (icon != null) ...[
-                  Icon(icon, size: 20, color: winMuted(context)),
-                  const SizedBox(width: 14),
+                if (widget.icon != null) ...[
+                  Container(
+                    width: 30,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? Colors.white.withValues(alpha: 0.07)
+                          : const Color(0x0C0F172A),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Icon(
+                      widget.icon,
+                      size: 16,
+                      color: winAccent(context),
+                    ),
+                  ),
+                  const SizedBox(width: 13),
                 ],
                 Expanded(
                     child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                      Text(title,
+                      Text(widget.title,
                           style: TextStyle(
-                              color: titleColor ?? winInk(context),
-                              fontSize: 14,
+                              color: widget.titleColor ?? winInk(context),
+                              fontSize: 13.8,
                               fontWeight: FontWeight.w600)),
-                      if (subtitle?.isNotEmpty ?? false)
+                      if (widget.subtitle?.isNotEmpty ?? false)
                         Padding(
-                            padding: const EdgeInsets.only(top: 4),
-                            child: Text(subtitle!,
+                            padding: const EdgeInsets.only(top: 3.5),
+                            child: Text(widget.subtitle!,
                                 maxLines: 3,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                     color: winMuted(context),
                                     fontSize: 12,
                                     height: 1.45))),
-                      if (narrow && (value?.isNotEmpty ?? false))
+                      if (narrow && (widget.value?.isNotEmpty ?? false))
                         Padding(
                             padding: const EdgeInsets.only(top: 6),
-                            child: Text(value!,
+                            child: Text(widget.value!,
                                 style: TextStyle(
                                     color: winInk(context), fontSize: 12))),
                     ])),
-                if (!narrow && (value?.isNotEmpty ?? false)) ...[
+                if (!narrow && (widget.value?.isNotEmpty ?? false)) ...[
                   const SizedBox(width: 16),
                   ConstrainedBox(
                       constraints: BoxConstraints(maxWidth: box.maxWidth * .27),
-                      child: Text(value!,
+                      child: Text(widget.value!,
                           maxLines: 2,
                           textAlign: TextAlign.end,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                              color: winMuted(context), fontSize: 12))),
+                              color: winMuted(context), fontSize: 12.2))),
                 ],
-                if (trailing != null) ...[
+                if (widget.trailing != null) ...[
                   const SizedBox(width: 14),
-                  trailing!
-                ] else if (onTap != null) ...[
-                  const SizedBox(width: 12),
+                  widget.trailing!
+                ] else if (widget.onTap != null) ...[
+                  const SizedBox(width: 10),
                   Icon(CupertinoIcons.chevron_right,
-                      size: 14, color: winMuted(context))
+                      size: 13.5, color: winMuted(context))
                 ],
               ]);
-            })),
-      ));
+            }),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class WinSettingsScaffold extends StatelessWidget {
@@ -872,14 +1842,15 @@ class WinSettingsScaffold extends StatelessWidget {
                   child: Text(title,
                       style: TextStyle(
                           color: winInk(context),
-                          fontSize: 24,
-                          fontWeight: FontWeight.w600))),
+                          fontSize: 22,
+                          letterSpacing: -0.3,
+                          fontWeight: FontWeight.w700))),
             ])),
         Expanded(
             child: Align(
                 alignment: Alignment.topCenter,
                 child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 1120),
+                    constraints: const BoxConstraints(maxWidth: 1040),
                     child: SingleChildScrollView(
                         padding: const EdgeInsets.fromLTRB(28, 8, 28, 28),
                         child: Column(
@@ -924,174 +1895,379 @@ class WindowsAppearanceSettings extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final a = WindowsAppearanceScope.of(context);
+    final isDark = winDark(context);
     return LayoutBuilder(builder: (context, constraints) {
       final compact = constraints.maxWidth < 760;
       final chooser =
           Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         SizedBox(
-            height: 260,
+          height: 248,
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: winSurfaceBorder(context)),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: isDark ? 0.36 : 0.08),
+                  blurRadius: 24,
+                  offset: const Offset(0, 10),
+                ),
+              ],
+            ),
             child: ClipRRect(
-                borderRadius: BorderRadius.circular(24),
-                child: WindowsBackdrop(
-                    child: Center(
+              borderRadius: BorderRadius.circular(19),
+              child: WindowsBackdrop(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    children: [
+                      // Miniature Apple TV Floating Sidebar Preview
+                      SizedBox(
+                        width: 122,
                         child: WinPanel(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    Text('Marco Movie',
-                        style: TextStyle(
-                            color: winInk(context),
-                            fontSize: 26,
-                            fontWeight: FontWeight.w600)),
-                    const SizedBox(height: 22),
-                    Wrap(
-                        spacing: 12,
-                        children: ['首页', '发现', '直播', '我的']
-                            .map((s) => IgnorePointer(
-                                  child: WinButton(
-                                    s,
-                                    selected: s == '首页',
-                                    onPressed: () {},
+                          radius: 14,
+                          padding: const EdgeInsets.all(10),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(
+                                    CupertinoIcons.play_rectangle_fill,
+                                    size: 14,
+                                    color: winAccent(context),
                                   ),
-                                ))
-                            .toList()),
-                  ]),
-                ))))),
-        const SizedBox(height: 26),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      'Marco Movie',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: winInk(context),
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              for (final nav in const [
+                                ('首页', true),
+                                ('发现', false),
+                                ('直播', false),
+                                ('我的', false),
+                              ])
+                                Container(
+                                  width: double.infinity,
+                                  margin: const EdgeInsets.only(bottom: 4),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: nav.$2
+                                        ? winAccent(context)
+                                            .withValues(alpha: 0.22)
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(7),
+                                  ),
+                                  child: Text(
+                                    nav.$1,
+                                    style: TextStyle(
+                                      color: nav.$2
+                                          ? winInk(context)
+                                          : winMuted(context),
+                                      fontSize: 11,
+                                      fontWeight: nav.$2
+                                          ? FontWeight.w600
+                                          : FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      // Miniature Apple TV Cinema Stage Preview
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(
+                              child: WinPanel(
+                                radius: 14,
+                                padding: const EdgeInsets.all(16),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisAlignment: MainAxisAlignment.end,
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 2.5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: winAccent(context)
+                                            .withValues(alpha: 0.18),
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        'Apple TV 影院视图 · ${a.label}',
+                                        style: TextStyle(
+                                          color: winAccent(context),
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      '沉浸式桌面影院体验',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: winInk(context),
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      'DWM 原生材质同步 · 分层光影 · 零干扰交互',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: winMuted(context),
+                                        fontSize: 11,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 24),
         Text('沉静主题',
             style: TextStyle(
                 color: winInk(context),
-                fontSize: 18,
+                fontSize: 16,
                 fontWeight: FontWeight.w600)),
-        const SizedBox(height: 18),
+        const SizedBox(height: 14),
         LayoutBuilder(
             builder: (context, box) => Wrap(
                 spacing: 14,
-                runSpacing: 18,
+                runSpacing: 16,
                 children: windowsBackdropPresets
-                    .map((preset) => SizedBox(
-                          width: (box.maxWidth - 28) / 3,
-                          child: Semantics(
-                              button: true,
-                              selected: !a.hasImage && a.presetId == preset.id,
-                              label: preset.name,
-                              child: InkWell(
-                                onTap: a.importing
-                                    ? null
-                                    : () => _save(context,
-                                        () => a.selectPreset(preset.id)),
-                                borderRadius: BorderRadius.circular(18),
-                                child: Column(children: [
-                                  Container(
-                                      width: double.infinity,
-                                      height: 80,
-                                      padding: const EdgeInsets.all(3),
-                                      decoration: BoxDecoration(
-                                          borderRadius:
-                                              BorderRadius.circular(18),
-                                          border: Border.all(
-                                              color: !a.hasImage &&
-                                                      a.presetId == preset.id
-                                                  ? winAccent(context)
-                                                  : winSurfaceBorder(context),
-                                              width: !a.hasImage &&
-                                                      a.presetId == preset.id
-                                                  ? 2
-                                                  : 1)),
-                                      child: ClipRRect(
-                                          borderRadius:
-                                              BorderRadius.circular(13),
-                                          child: SizedBox.expand(
-                                            child: SoftGradient(preset: preset),
-                                          ))),
-                                  const SizedBox(height: 8),
-                                  Text(preset.name,
-                                      style: TextStyle(
-                                          color: winMuted(context),
-                                          fontSize: 12))
-                                ]),
-                              )),
-                        ))
+                    .map((preset) {
+                      final active = !a.hasImage && a.presetId == preset.id;
+                      return SizedBox(
+                        width: (box.maxWidth - 28) / 3,
+                        child: Semantics(
+                          button: true,
+                          selected: active,
+                          label: preset.name,
+                          child: InkWell(
+                            splashFactory: NoSplash.splashFactory,
+                            onTap: a.importing
+                                ? null
+                                : () => _save(
+                                    context, () => a.selectPreset(preset.id)),
+                            borderRadius: BorderRadius.circular(16),
+                            child: Column(children: [
+                              AnimatedContainer(
+                                duration: const Duration(milliseconds: 160),
+                                width: double.infinity,
+                                height: 76,
+                                padding: const EdgeInsets.all(3),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(
+                                    color: active
+                                        ? winAccent(context)
+                                        : winSurfaceBorder(context),
+                                    width: active ? 2 : 1,
+                                  ),
+                                ),
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(12),
+                                  child: SizedBox.expand(
+                                    child: SoftGradient(preset: preset),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 7),
+                              Text(
+                                preset.name,
+                                style: TextStyle(
+                                  color:
+                                      active ? winInk(context) : winMuted(context),
+                                  fontSize: 12,
+                                  fontWeight: active
+                                      ? FontWeight.w600
+                                      : FontWeight.w400,
+                                ),
+                              ),
+                            ]),
+                          ),
+                        ),
+                      );
+                    })
                     .toList())),
       ]);
-      final controls = Column(children: [
-        WinPanel(
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('界面颜色',
-              style: TextStyle(
-                  color: winInk(context), fontWeight: FontWeight.w600)),
-          const SizedBox(height: 12),
-          Row(
-              children: [('auto', '自动'), ('light', '浅色'), ('dark', '深色')]
-                  .map((entry) => Expanded(
-                          child: WinButton(entry.$2,
-                              selected: a.mode == entry.$1, onPressed: () {
-                        a.preview(theme: entry.$1);
-                        _save(context, a.save);
-                      })))
-                  .toList()),
-          const SizedBox(height: 24),
-          _slider(context, '背景亮度', '${(a.brightness * 100).round()}%',
-              a.brightness, .35, 1.1, (v) => a.preview(light: v)),
-          const SizedBox(height: 18),
-          _slider(context, '背景模糊', '${a.blur.round()} px', a.blur, 0, 40,
-              (v) => a.preview(softness: v)),
-          if (a.hasImage)
-            DropdownButton<String>(
-                value: a.position,
-                isExpanded: true,
-                items: [('center', '居中铺满'), ('top', '保留上方'), ('bottom', '保留下方')]
-                    .map(
-                        (p) => DropdownMenuItem(value: p.$1, child: Text(p.$2)))
-                    .toList(),
-                onChanged: (v) {
-                  a.preview(alignment: v);
-                  _save(context, a.save);
-                }),
-        ])),
-        const SizedBox(height: 20),
-        WinPanel(
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('用自己的照片',
-              style: TextStyle(
-                  color: winInk(context),
-                  fontWeight: FontWeight.w600,
-                  fontSize: 16)),
-          const SizedBox(height: 12),
-          Text('JPG、PNG、WebP · 最大 20 MB',
-              style: TextStyle(color: winMuted(context), fontSize: 12)),
-          const SizedBox(height: 18),
-          WinButton(a.importing ? '正在导入…' : '选择本地图片',
-              selected: true,
-              icon: CupertinoIcons.photo,
-              onPressed: a.importing ? null : () => _pick(context)),
-          if (a.importedImagePath.isNotEmpty && !a.hasImage)
-            WinButton('使用已导入图片',
-                onPressed: () => _save(context, a.useImportedImage)),
-          if (a.importedImagePath.isNotEmpty)
-            WinButton('移除图片', onPressed: () => _save(context, a.removeImage)),
-          Text('外观参数可备份；照片保存在本机，换设备后请重新导入。',
-              style: TextStyle(color: winMuted(context), fontSize: 12)),
-        ])),
-        const SizedBox(height: 15),
-        WinButton('恢复默认', onPressed: () => _save(context, a.reset))
-      ]);
+      final controls = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            WinPanel(
+                radius: 16,
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('界面颜色',
+                          style: TextStyle(
+                              color: winInk(context),
+                              fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 12),
+                      Row(
+                          children: [
+                        ('auto', '自动'),
+                        ('light', '浅色'),
+                        ('dark', '深色')
+                      ]
+                              .map((entry) => Expanded(
+                                      child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 2),
+                                    child: WinButton(entry.$2,
+                                        compact: true,
+                                        selected: a.mode == entry.$1,
+                                        onPressed: () {
+                                          a.preview(theme: entry.$1);
+                                          _save(context, a.save);
+                                        }),
+                                  )))
+                              .toList()),
+                      const SizedBox(height: 22),
+                      _slider(
+                          context,
+                          '背景亮度',
+                          '${(a.brightness * 100).round()}%',
+                          a.brightness,
+                          .35,
+                          1.1,
+                          (v) => a.preview(light: v)),
+                      const SizedBox(height: 16),
+                      _slider(
+                          context,
+                          '背景模糊',
+                          '${a.blur.round()} px',
+                          a.blur,
+                          0,
+                          40,
+                          (v) => a.preview(softness: v)),
+                      if (a.hasImage) ...[
+                        const SizedBox(height: 14),
+                        Text('壁纸裁切对齐',
+                            style: TextStyle(
+                                color: winMuted(context), fontSize: 12)),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            ('center', '居中铺满'),
+                            ('top', '保留上方'),
+                            ('bottom', '保留下方'),
+                          ]
+                              .map(
+                                (p) => WinButton(
+                                  p.$2,
+                                  compact: true,
+                                  selected: a.position == p.$1,
+                                  onPressed: () {
+                                    a.preview(alignment: p.$1);
+                                    _save(context, a.save);
+                                  },
+                                ),
+                              )
+                              .toList(),
+                        ),
+                      ],
+                    ])),
+            const SizedBox(height: 16),
+            WinPanel(
+                radius: 16,
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('自定义背景照片',
+                          style: TextStyle(
+                              color: winInk(context),
+                              fontWeight: FontWeight.w600,
+                              fontSize: 15)),
+                      const SizedBox(height: 6),
+                      Text('JPG、PNG、WebP · 最大 20 MB',
+                          style:
+                              TextStyle(color: winMuted(context), fontSize: 12)),
+                      const SizedBox(height: 14),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          WinButton(a.importing ? '正在导入…' : '选择本地图片',
+                              selected: true,
+                              icon: CupertinoIcons.photo,
+                              onPressed:
+                                  a.importing ? null : () => _pick(context)),
+                          if (a.importedImagePath.isNotEmpty && !a.hasImage)
+                            WinButton('使用已导入图片',
+                                onPressed: () =>
+                                    _save(context, a.useImportedImage)),
+                          if (a.importedImagePath.isNotEmpty)
+                            WinButton('移除图片',
+                                onPressed: () => _save(context, a.removeImage)),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Text('外观参数可备份；照片保存在本机，换设备后请重新导入。',
+                          style:
+                              TextStyle(color: winMuted(context), fontSize: 11.5)),
+                    ])),
+            const SizedBox(height: 12),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: WinButton('恢复默认外观',
+                  icon: CupertinoIcons.refresh,
+                  onPressed: () => _save(context, a.reset)),
+            ),
+          ]);
       return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text('背景与外观',
             style: TextStyle(
                 color: winInk(context),
-                fontSize: 25,
-                fontWeight: FontWeight.w600)),
-        const SizedBox(height: 10),
-        Text('选一个喜欢的氛围，调整后自动保存。', style: TextStyle(color: winMuted(context))),
-        const SizedBox(height: 28),
-        if (compact) ...[chooser, const SizedBox(height: 28), controls] else
+                fontSize: 22,
+                letterSpacing: -0.3,
+                fontWeight: FontWeight.w700)),
+        const SizedBox(height: 6),
+        Text('实时同步 Windows 11 原生窗口边框与影院氛围，调整后自动保存。',
+            style: TextStyle(color: winMuted(context), fontSize: 13)),
+        const SizedBox(height: 22),
+        if (compact) ...[chooser, const SizedBox(height: 24), controls] else
           Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Expanded(child: chooser),
-            const SizedBox(width: 28),
-            SizedBox(width: 300, child: controls)
+            const SizedBox(width: 24),
+            SizedBox(width: 308, child: controls)
           ]),
       ]);
     });
@@ -1107,15 +2283,21 @@ class WindowsAppearanceSettings extends StatelessWidget {
           ValueChanged<double> update) =>
       Column(children: [
         Row(children: [
-          Text(label, style: TextStyle(color: winInk(context))),
+          Text(label, style: TextStyle(color: winInk(context), fontSize: 13)),
           const Spacer(),
-          Text(value, style: TextStyle(color: winMuted(context), fontSize: 12))
+          Text(value,
+              style: TextStyle(
+                  color: winMuted(context),
+                  fontSize: 12,
+                  fontFeatures: const [ui.FontFeature.tabularFigures()]))
         ]),
         SliderTheme(
           data: SliderTheme.of(context).copyWith(
+            trackHeight: 3.5,
+            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
             activeTrackColor: winAccent(context),
-            thumbColor: winAccent(context),
-            inactiveTrackColor: winMuted(context).withValues(alpha: .24),
+            thumbColor: Colors.white,
+            inactiveTrackColor: winMuted(context).withValues(alpha: .22),
             overlayColor: winAccent(context).withValues(alpha: .16),
           ),
           child: Slider(

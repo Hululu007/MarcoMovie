@@ -811,6 +811,8 @@ class _AdaptiveShellState extends State<AdaptiveShell>
   int _windowsLiveLine = 0;
   int _windowsLiveRevision = 0;
   String _windowsSettings = '背景与外观';
+  int _windowsHeroSpotlightIndex = 0;
+  bool _windowsSidebarCollapsed = false;
   CmsConfig? _config;
   CmsSite? _activeSite;
   List<CmsCategory> _categories = const [];

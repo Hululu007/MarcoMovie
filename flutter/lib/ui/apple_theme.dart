@@ -3671,11 +3671,14 @@ Future<T?> _showWindowsModalDialog<T>({
   bool ignoreKeyboardInsets = false,
 }) {
   // Legacy account/maintenance forms use light text. Keep a readable dark
-  // surface while giving Windows sheets the same spacing and controls.
-  return showDialog<T>(
+  // frosted cinema glass surface while giving Windows modals crisp elevation.
+  return showGeneralDialog<T>(
     context: context,
-    barrierColor: Colors.black26,
-    builder: (dialogContext) => _ModalSheetOverlayScope(
+    barrierDismissible: true,
+    barrierLabel: '关闭对话框',
+    barrierColor: Colors.black.withValues(alpha: 0.56),
+    transitionDuration: const Duration(milliseconds: 190),
+    pageBuilder: (dialogContext, _, __) => _ModalSheetOverlayScope(
       child: WindowsPanelTone(
         dark: true,
         child: WindowsSettingsRegion(
@@ -3695,14 +3698,16 @@ Future<T?> _showWindowsModalDialog<T>({
                             ? 0
                             : MediaQuery.viewInsetsOf(ctx).bottom),
                   ),
-                  child: WinPanel(
-                    dark: true,
+                  child: WinFrostedSurface(
+                    forceDark: true,
+                    radius: 20,
+                    blurSigma: 26,
                     padding: EdgeInsets.zero,
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Padding(
-                          padding: const EdgeInsets.fromLTRB(24, 14, 14, 14),
+                          padding: const EdgeInsets.fromLTRB(22, 14, 14, 13),
                           child: Row(
                             children: [
                               Expanded(
@@ -3710,27 +3715,42 @@ Future<T?> _showWindowsModalDialog<T>({
                                   title,
                                   style: TextStyle(
                                     color: winInk(ctx),
-                                    fontSize: 19,
-                                    fontWeight: FontWeight.w600,
+                                    fontSize: 17.5,
+                                    letterSpacing: -0.25,
+                                    fontWeight: FontWeight.w700,
                                   ),
                                 ),
                               ),
-                              if (trailingAction != null) trailingAction,
-                              IconButton(
-                                tooltip: '关闭',
-                                icon: Icon(
-                                  CupertinoIcons.xmark,
-                                  color: winMuted(ctx),
-                                  size: 18,
+                              if (trailingAction != null) ...[
+                                trailingAction,
+                                const SizedBox(width: 4),
+                              ],
+                              Tooltip(
+                                message: '关闭',
+                                child: Material(
+                                  color: Colors.white.withValues(alpha: 0.08),
+                                  shape: const CircleBorder(),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: InkWell(
+                                    splashFactory: NoSplash.splashFactory,
+                                    onTap: () => Navigator.of(ctx).pop(),
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(7),
+                                      child: Icon(
+                                        CupertinoIcons.xmark,
+                                        color: winMuted(ctx),
+                                        size: 14,
+                                      ),
+                                    ),
+                                  ),
                                 ),
-                                onPressed: () => Navigator.of(ctx).pop(),
                               ),
                             ],
                           ),
                         ),
                         Divider(
                           height: 1,
-                          color: winMuted(ctx).withValues(alpha: .15),
+                          color: Colors.white.withValues(alpha: .10),
                         ),
                         Flexible(
                           child: TextSelectionMouseGuard(child: builder(ctx)),
@@ -3745,6 +3765,20 @@ Future<T?> _showWindowsModalDialog<T>({
         ),
       ),
     ),
+    transitionBuilder: (_, animation, __, child) {
+      final curved = CurvedAnimation(
+        parent: animation,
+        curve: Curves.easeOutCubic,
+        reverseCurve: Curves.easeInCubic,
+      );
+      return FadeTransition(
+        opacity: curved,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.955, end: 1.0).animate(curved),
+          child: child,
+        ),
+      );
+    },
   );
 }
 
