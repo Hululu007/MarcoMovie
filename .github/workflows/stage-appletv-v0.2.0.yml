@@ -1,0 +1,130 @@
+name: Stage Apple TV 0.2.0 draft assets
+
+on:
+  push:
+    branches: [release-staging/appletv-v0.2.0]
+    paths: [.github/workflows/stage-appletv-v0.2.0.yml]
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency: stage-appletv-467157980
+
+jobs:
+  stage:
+    if: github.repository == 'Pilipala9919/MarcoMovie' && github.ref == 'refs/heads/release-staging/appletv-v0.2.0' && github.event.head_commit.message == 'Stage Apple TV 0.2.0 draft assets'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      REPO: Pilipala9919/MarcoMovie
+      APP_COMMIT: c6e3ba0387a68f7415be019d0f047766c283b2c6
+      RELEASE_TAG: appletv-v0.2.0
+      DRAFT_ID: '467157980'
+      BUILD_RUN: '47017492286'
+      IPA: MarcoMovie-0.2.0-tvos-appletv-unsigned.ipa
+      ALIAS: MarcoMovie-0.2.0-appletv-unsigned.ipa
+      SOURCE: MarcoMovie-appletv-v0.2.0-source.zip
+      TZ: UTC
+    steps:
+      - name: Check out the release source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: c6e3ba0387a68f7415be019d0f047766c283b2c6
+          persist-credentials: false
+      - name: Verify the official build and its archived IPA files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_COMMIT"
+          gh api "repos/$REPO/actions/runs/$BUILD_RUN" | jq -e --arg sha "$APP_COMMIT" '
+            .id == 47017492286 and .head_sha == $sha and .path == ".github/workflows/build-multiplatform.yml"
+            and .event == "workflow_dispatch" and .status == "completed" and .conclusion == "success"'
+          gh api "repos/$REPO/actions/runs/$BUILD_RUN/jobs?per_page=100" | jq -e '
+            [.jobs[] | select(.name == "Build Apple TV (tvOS 16.0+ .ipa unsigned)" and .conclusion == "success")] | length == 1'
+          artifact=$(gh api "repos/$REPO/actions/runs/$BUILD_RUN/artifacts?name=MarcoMovie-AppleTV-IPA" |
+            jq -ce --arg sha "$APP_COMMIT" '[.artifacts[] | select(.name == "MarcoMovie-AppleTV-IPA" and
+              .expired == false and .workflow_run.head_sha == $sha)] | select(length == 1) | .[0]')
+          archive="$RUNNER_TEMP/build-ipa.zip"
+          gh api "repos/$REPO/actions/artifacts/$(jq -r '.id' <<< "$artifact")/zip" > "$archive"
+          test "sha256:$(sha256sum "$archive" | cut -d' ' -f1)" = "$(jq -er '.digest' <<< "$artifact")"
+          mkdir stage
+          python3 - "$archive" <<'PY'
+          import hashlib, os, pathlib, sys, zipfile
+          folder = pathlib.Path("stage")
+          with zipfile.ZipFile(sys.argv[1]) as zip_file:
+              packages = [os.environ["IPA"], os.environ["ALIAS"]]
+              expected = sorted(name + suffix for name in packages for suffix in ("", ".sha256"))
+              if sorted(entry.filename for entry in zip_file.infolist() if not entry.is_dir()) != expected:
+                  raise ValueError("Unexpected IPA artifact members")
+              for name in expected:
+                  (folder / name).write_bytes(zip_file.read(name))
+          for name in packages:
+              actual = hashlib.sha256((folder / name).read_bytes()).hexdigest()
+              if (folder / (name + ".sha256")).read_text().split() != [actual, name]:
+                  raise ValueError("Unmatched IPA checksum: " + name)
+          PY
+          cmp "stage/$IPA" "stage/$ALIAS"
+      - name: Archive the pinned source and prepare release notes
+        run: |
+          set -euo pipefail
+          git archive --format=zip --prefix=MarcoMovie-appletv-v0.2.0/ --output="stage/$SOURCE" "$APP_COMMIT"
+          cp "docs/releases/$RELEASE_TAG.md" stage/release-notes.md
+          cd stage
+          sha256sum "$SOURCE" > "$SOURCE.sha256"
+          {
+            printf '\n## 构建与校验\n\n'
+            printf '应用提交 `%s`。[源码树](https://github.com/%s/tree/%s)\n\n' "$APP_COMMIT" "$REPO" "$APP_COMMIT"
+            printf '%s\n' '- [官方多平台 Apple TV 构建](https://github.com/Pilipala9919/MarcoMovie/actions/runs/47017492286)' \
+              '- [Apple TV 专用构建与模拟器验证](https://github.com/Pilipala9919/MarcoMovie/actions/runs/47017469638)' \
+              '- [Android JNI 与 Apple TV 回放验证](https://github.com/Pilipala9919/MarcoMovie/actions/runs/47017469787)'
+            printf '\n| 附件 | 字节数 | SHA-256 |\n| --- | ---: | --- |\n'
+            for file in "$IPA" "$IPA.sha256" "$ALIAS" "$ALIAS.sha256" "$SOURCE" "$SOURCE.sha256"; do
+              printf '| `%s` | %s | `%s` |\n' "$file" "$(stat -c %s "$file")" "$(sha256sum "$file" | cut -d' ' -f1)"
+            done
+            printf '\n七个附件的字节数和 SHA-256 均列于 [GitHub Release 元数据](https://api.github.com/repos/%s/releases/%s)。\n' "$REPO" "$DRAFT_ID"
+          } >> release-notes.md
+      - name: Stage and verify exactly seven assets on the existing draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd stage
+          files=("$IPA" "$IPA.sha256" "$ALIAS" "$ALIAS.sha256" "$SOURCE" "$SOURCE.sha256" release-notes.md)
+          expected=$(printf '%s\n' "${files[@]}" | jq -R . | jq -sc 'sort')
+          check_draft() {
+            gh api "repos/$REPO/releases/$DRAFT_ID" | jq -ce --arg sha "$APP_COMMIT" --arg tag "$RELEASE_TAG" --argjson names "$expected" '
+              select(.id == 467157980 and .draft and .tag_name == $tag and .target_commitish == $sha)
+              | select(([.assets[].name] - $names) | length == 0)'
+          }
+          for file in "${files[@]}"; do
+            release=$(check_draft)
+            hash="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            size=$(stat -c %s "$file")
+            if ! jq -e --arg file "$file" '.assets | any(.name == $file)' <<< "$release" >/dev/null; then
+              case "$file" in
+                *.zip) type=application/zip ;;
+                *.md) type=text/markdown ;;
+                *.sha256) type=text/plain ;;
+                *) type=application/octet-stream ;;
+              esac
+              curl --silent --show-error --fail-with-body --request POST --header "Authorization: Bearer $GH_TOKEN" \
+                --header 'Accept: application/vnd.github+json' --header "Content-Type: $type" --data-binary "@$file" \
+                "https://uploads.github.com/repos/$REPO/releases/$DRAFT_ID/assets?name=$file" \
+                | jq -e --arg f "$file" '.name == $f and .state == "uploaded"'
+            fi
+            check_draft | jq -e --arg f "$file" --arg hash "$hash" --argjson size "$size" '
+              [.assets[] | select(.name == $f and .state == "uploaded" and .digest == $hash and .size == $size)] | length == 1'
+          done
+          check_draft >/dev/null
+          jq -n --rawfile notes release-notes.md '{body: $notes, draft: true}' \
+            | gh api --method PATCH "repos/$REPO/releases/$DRAFT_ID" --input - \
+            | jq -e '.id == 467157980 and .draft'
+          release=$(check_draft)
+          jq -j '.body' <<< "$release" | cmp - release-notes.md
+          jq -e --argjson names "$expected" '([.assets[].name] | sort) == $names' <<< "$release"
+          {
+            printf '## Apple TV 0.2.0 draft assets\n\n| Name | Bytes | SHA-256 |\n| --- | ---: | --- |\n'
+            jq -r '.assets | sort_by(.name)[] | "| `\(.name)` | \(.size) | `\(.digest)` |"' <<< "$release"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
