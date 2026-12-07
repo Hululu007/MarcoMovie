@@ -538,6 +538,7 @@ public final class NetdiskWebAuthViewController: UIViewController,
             onComplete: onComplete
         )
         let nav = UINavigationController(rootViewController: vc)
+        MarcoNavigationBarAppearance.apply(to: nav.navigationBar)
         let options = MarcoModalOptions(
             detents: [.large],
             preferredFormSheetSize: CGSize(width: 540, height: 640),

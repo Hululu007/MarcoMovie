@@ -4837,9 +4837,9 @@ public final class VideoDetailViewController: UIViewController,
 
     // MARK: - Section Rendering
 
-    private func renderAllSections() {
-        renderHeroPosterArtwork()
-        renderHeroContent()
+    private func renderAllSections(forceManualScrapeRefresh: Bool = false) {
+        renderHeroPosterArtwork(forceManualScrapeRefresh: forceManualScrapeRefresh)
+        renderHeroContent(forceManualScrapeRefresh: forceManualScrapeRefresh)
         renderFloatingActions()
         updateStatusBanner()
         updateNoticeBanner()
@@ -4859,7 +4859,8 @@ public final class VideoDetailViewController: UIViewController,
 
     private func renderHeroPosterArtwork(
         preserveExistingOnScreen: Bool = false,
-        targetSize: CGSize? = nil
+        targetSize: CGSize? = nil,
+        forceManualScrapeRefresh: Bool = false
     ) {
         let displayVideo = effectiveVideoForDisplay
         let isPrivate = activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
@@ -4905,10 +4906,13 @@ public final class VideoDetailViewController: UIViewController,
                 ? displayVideo.title.trimmingCharacters(in: .whitespacesAndNewlines)
                 : cleaned
         }()
-        let lookupYear: String? = CanonicalTitleCleaner.extractYear(
-            from: displayVideo.title,
-            fallbackYear: displayVideo.year
-        )
+        let rawMatchedYear = activeSeriesOverride?.matchedYear.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let lookupYear: String? = !rawMatchedYear.isEmpty
+            ? rawMatchedYear
+            : CanonicalTitleCleaner.extractYear(
+                from: displayVideo.title,
+                fallbackYear: displayVideo.year
+            )
         let tmdbApiKey = store.storage.tmdbApiKey()
         let animeDecision = AnimeContextResolver.resolve(
             video: displayVideo,
@@ -4917,10 +4921,17 @@ public final class VideoDetailViewController: UIViewController,
         let wantMotionComic = animeDecision.isMotionComic
         let isAnime = animeDecision.isAnime
 
-        let keepExistingVisible = preserveExistingOnScreen && hasLoadedRealPosterImage && heroPosterImageView.image != nil
+        let overridePosterUrl = activeSeriesOverride?.posterUrl.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let overrideBackdropUrl = activeSeriesOverride?.backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let explicitOverrideArtworkUrl: String? = (aspectSpec.bucket == .landscape)
+            ? (overrideBackdropUrl.isEmpty ? nil : overrideBackdropUrl)
+            : (overridePosterUrl.isEmpty ? nil : overridePosterUrl)
+
+        let keepExistingVisible = !forceManualScrapeRefresh && preserveExistingOnScreen && hasLoadedRealPosterImage && heroPosterImageView.image != nil
 
         // 1. 0ms Shared Clean Textless Key-Art cache fast-path (bucketed by P/S/L; ZERO flicker, ZERO second request)
-        if !isPrivate,
+        if !forceManualScrapeRefresh,
+           !isPrivate,
            !lookupTitle.isEmpty,
            let cachedTextless = PosterImageLoader.shared.cachedTextlessKeyArt(
                title: lookupTitle,
@@ -4953,7 +4964,7 @@ public final class VideoDetailViewController: UIViewController,
         )
 
         var hasHeroUhdCached = false
-        if !keepExistingVisible {
+        if !keepExistingVisible && !forceManualScrapeRefresh {
             if let cachedUhd = PosterImageLoader.shared.cachedImage(
                 urlString: primaryUrl,
                 headers: siteHeaders,
@@ -5022,7 +5033,9 @@ public final class VideoDetailViewController: UIViewController,
                 hasOriginalPoster: hasOriginalPoster,
                 wantMotionComic: wantMotionComic,
                 isAnime: isAnime,
-                targetAspectRatio: targetAspectRatio
+                targetAspectRatio: targetAspectRatio,
+                explicitOverrideArtworkUrl: explicitOverrideArtworkUrl,
+                bypassCache: forceManualScrapeRefresh
             ) { @MainActor [weak self] cleanImage in
                 guard let self = self,
                       self.textlessKeyArtGeneration == expectedTextlessGen,
@@ -5298,7 +5311,8 @@ public final class VideoDetailViewController: UIViewController,
         isPad: Bool,
         leftAligned: Bool,
         snapshot: MarcoPostureSnapshot,
-        targetSize: CGSize? = nil
+        targetSize: CGSize? = nil,
+        forceReload: Bool = false
     ) {
         let displayVideo = effectiveVideoForDisplay
         let isPriv = activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
@@ -5359,11 +5373,12 @@ public final class VideoDetailViewController: UIViewController,
             maxWidth: maxW,
             maxHeight: maxH,
             alignment: leftAligned ? .left : .center,
-            ignoreMissCache: true
+            ignoreMissCache: true,
+            forceReload: forceReload
         )
     }
 
-    private func renderHeroContent() {
+    private func renderHeroContent(forceManualScrapeRefresh: Bool = false) {
         let displayVideo = effectiveVideoForDisplay
         let snapshot = currentPostureSnapshot()
         let isLeftAligned = usesLeftAlignedHeroEditorial(for: snapshot)
@@ -5377,7 +5392,8 @@ public final class VideoDetailViewController: UIViewController,
             availableWidth: availableW,
             isPad: snapshot.isPad,
             leftAligned: isLeftAligned,
-            snapshot: snapshot
+            snapshot: snapshot,
+            forceReload: forceManualScrapeRefresh
         )
 
         mediaBadgeRow.alignment = isLeftAligned ? .left : .center
@@ -6316,7 +6332,7 @@ public final class VideoDetailViewController: UIViewController,
             self.loadScrapeOverrides()
             self.episodeMetaByNumber.removeAll()
             self.rebuildEpisodeOrderingForCurrentLine()
-            self.renderAllSections()
+            self.renderAllSections(forceManualScrapeRefresh: true)
             self.triggerAsyncEpisodeMetadataEnrichment()
         }
     }

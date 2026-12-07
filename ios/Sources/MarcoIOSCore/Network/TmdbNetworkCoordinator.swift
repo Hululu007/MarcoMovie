@@ -9,6 +9,39 @@ public enum TmdbImageSize: String, Sendable {
     case still = "w780"
     case hero = "w1280"
     case heroOriginal = "original"
+
+    /// Automatically selects the optimal TMDB CDN image width bucket for the display stage's
+    /// actual pixel dimensions and aspect bucket across regular iPhone, iPhone Duo, and iPad.
+    public static func adaptive(
+        stagePixelWidth: Double,
+        stagePixelHeight: Double,
+        aspectBucket: HeroArtworkAspectBucket
+    ) -> TmdbImageSize {
+        let w = (stagePixelWidth.isFinite && stagePixelWidth > 0) ? stagePixelWidth : 0
+        let h = (stagePixelHeight.isFinite && stagePixelHeight > 0) ? stagePixelHeight : 0
+        let targetWidth: Double
+        switch aspectBucket {
+        case .landscape:
+            targetWidth = max(w, h * 1.45)
+        case .nearSquare:
+            targetWidth = max(w, h * 0.9)
+        case .portrait:
+            targetWidth = max(w, h * (2.0 / 3.0))
+        }
+        if targetWidth <= 0 {
+            return aspectBucket == .landscape ? .heroOriginal : .hero
+        }
+        if targetWidth <= 520 {
+            return .card
+        }
+        if targetWidth <= 820 {
+            return .still
+        }
+        if targetWidth <= 1400 {
+            return .hero
+        }
+        return .heroOriginal
+    }
 }
 
 /// Official TMDB host kinds tracked with independent reachability circuit breakers.
@@ -259,9 +292,138 @@ public struct HeroPosterSelectionWindow: Sendable {
     }
 }
 
+/// Structured TMDB multi-search candidate surfaced to manual scraping sheets and metadata hydration.
+public struct TmdbSearchCandidate: Equatable, Sendable {
+    public let id: Int
+    public let mediaType: String
+    public let title: String
+    public let originalTitle: String
+    public let year: String
+    public let overview: String
+    public let voteAverage: Double
+    public let posterUrl: String
+    public let backdropUrl: String
+    public let originalLanguage: String
+    public let originCountries: [String]
+    public let genreIds: [Int]
+
+    public init(
+        id: Int,
+        mediaType: String,
+        title: String,
+        originalTitle: String = "",
+        year: String = "",
+        overview: String = "",
+        voteAverage: Double = 0,
+        posterUrl: String = "",
+        backdropUrl: String = "",
+        originalLanguage: String = "",
+        originCountries: [String] = [],
+        genreIds: [Int] = []
+    ) {
+        self.id = id
+        self.mediaType = mediaType
+        self.title = title
+        self.originalTitle = originalTitle
+        self.year = year
+        self.overview = overview
+        self.voteAverage = voteAverage
+        self.posterUrl = posterUrl
+        self.backdropUrl = backdropUrl
+        self.originalLanguage = originalLanguage
+        self.originCountries = originCountries
+        self.genreIds = genreIds
+    }
+}
+
+/// Structured TMDB detail metadata summary fetched by TMDB ID during manual scrape hydration.
+public struct TmdbDetailSummary: Equatable, Sendable {
+    public let id: Int
+    public let mediaType: String
+    public let title: String
+    public let originalTitle: String
+    public let year: String
+    public let overview: String
+    public let voteAverage: Double
+    public let episodeCount: Int
+    public let posterUrl: String
+    public let backdropUrl: String
+    public let originalLanguage: String
+    public let originCountries: [String]
+
+    public init(
+        id: Int,
+        mediaType: String,
+        title: String,
+        originalTitle: String = "",
+        year: String = "",
+        overview: String = "",
+        voteAverage: Double = 0,
+        episodeCount: Int = 0,
+        posterUrl: String = "",
+        backdropUrl: String = "",
+        originalLanguage: String = "",
+        originCountries: [String] = []
+    ) {
+        self.id = id
+        self.mediaType = mediaType
+        self.title = title
+        self.originalTitle = originalTitle
+        self.year = year
+        self.overview = overview
+        self.voteAverage = voteAverage
+        self.episodeCount = episodeCount
+        self.posterUrl = posterUrl
+        self.backdropUrl = backdropUrl
+        self.originalLanguage = originalLanguage
+        self.originCountries = originCountries
+    }
+}
+
+/// Result of one-tap TMDB API + Image CDN / reverse-proxy connectivity diagnostic in Settings.
+public struct TmdbConnectivityReport: Equatable, Sendable {
+    public let apiReachable: Bool
+    public let apiAuthValid: Bool
+    public let apiStatusCode: Int?
+    public let apiLatencyMs: Int
+    public let apiRouteLabel: String
+    public let imageReachable: Bool
+    public let imageStatusCode: Int?
+    public let imageLatencyMs: Int
+    public let imageRouteLabel: String
+    public let isVpnOrProxyActive: Bool
+    public let summaryText: String
+
+    public init(
+        apiReachable: Bool,
+        apiAuthValid: Bool,
+        apiStatusCode: Int?,
+        apiLatencyMs: Int,
+        apiRouteLabel: String,
+        imageReachable: Bool,
+        imageStatusCode: Int?,
+        imageLatencyMs: Int,
+        imageRouteLabel: String,
+        isVpnOrProxyActive: Bool,
+        summaryText: String
+    ) {
+        self.apiReachable = apiReachable
+        self.apiAuthValid = apiAuthValid
+        self.apiStatusCode = apiStatusCode
+        self.apiLatencyMs = apiLatencyMs
+        self.apiRouteLabel = apiRouteLabel
+        self.imageReachable = imageReachable
+        self.imageStatusCode = imageStatusCode
+        self.imageLatencyMs = imageLatencyMs
+        self.imageRouteLabel = imageRouteLabel
+        self.isVpnOrProxyActive = isVpnOrProxyActive
+        self.summaryText = summaryText
+    }
+}
+
 /// Coordinates TMDB API and image requests with:
 /// - Optional user-configured reverse-proxy mirrors (`tmdbApiMirror` / `tmdbImageMirror`)
-/// - 4.5s direct probe timeout (3.2s keyless no-VPN) + bounded DoH direct-IP & official `api.tmdb.org` fallback
+/// - 4.5s direct probe timeout (3.2s keyless no-VPN) + 1.2s no-VPN smart hedge onto backup domains & DoH direct-IP
 /// - Independent 3-strike reachability circuit breakers for `api.themoviedb.org` and `image.tmdb.org`
 ///   (30s cooldown when API key or custom mirror is configured; 120s keyless default; instant reset on any 2xx/4xx)
 /// - Automatic circuit-breaker reset on network interface/status transitions via `NWPathMonitor`
@@ -270,6 +432,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
 
     public static let coldStartProbeTimeoutSeconds: TimeInterval = 0.8
     public static let noVpnDirectProbeTimeoutSeconds: TimeInterval = 3.2
+    public static let noVpnHedgeDelaySeconds: TimeInterval = 1.2
     public static let clearLogoHardTimeoutSeconds: TimeInterval = 1.6
     public static let clearLogoMetadataTimeoutSeconds: TimeInterval = 6.0
     public static let clearLogoImageDownloadTimeoutSeconds: TimeInterval = 6.0
@@ -999,11 +1162,92 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         }
     }
 
+    /// Invalidates cached TMDB `/images` JSON payloads and cancels matching in-flight requests.
+    /// Pass an empty `titles` array to clear all cached TMDB `/images` entries.
+    public func invalidateSharedImagesCache(titles: [String] = []) {
+        let normalizedTargets: Set<String> = Set(
+            titles.flatMap { raw -> [String] in
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return [] }
+                var variants: [String] = [trimmed]
+                let cleaned = EpisodeScraperService.cleanSeriesTitle(trimmed)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleaned.isEmpty {
+                    variants.append(cleaned)
+                }
+                if let stripped = Self.stripSeasonSuffix(from: cleaned.isEmpty ? trimmed : cleaned) {
+                    variants.append(stripped)
+                }
+                return variants.compactMap { v in
+                    let norm = CuratedDiscoveryService.normalizeMatchKey(v)
+                    let key = norm.isEmpty ? v.lowercased() : norm
+                    return key.isEmpty ? nil : key
+                }
+            }
+        )
+
+        var entriesToCancel: [CoalescedTaskEntry<Data>] = []
+        lock.lock()
+        if normalizedTargets.isEmpty {
+            imagesJsonCache.removeAll()
+            imagesJsonCacheOrder.removeAll()
+            entriesToCancel = Array(inFlightImagesTasks.values)
+            inFlightImagesTasks.removeAll()
+        } else {
+            let matchingCacheKeys = imagesJsonCache.keys.filter { key in
+                normalizedTargets.contains { target in
+                    key.contains("|\(target)|")
+                }
+            }
+            for key in matchingCacheKeys {
+                imagesJsonCache.removeValue(forKey: key)
+            }
+            if !matchingCacheKeys.isEmpty {
+                let removedSet = Set(matchingCacheKeys)
+                imagesJsonCacheOrder.removeAll { removedSet.contains($0) }
+            }
+            let matchingInFlightKeys = inFlightImagesTasks.keys.filter { key in
+                normalizedTargets.contains { target in
+                    key.contains("|\(target)|")
+                }
+            }
+            for key in matchingInFlightKeys {
+                if let entry = inFlightImagesTasks.removeValue(forKey: key) {
+                    entriesToCancel.append(entry)
+                }
+            }
+        }
+        lock.unlock()
+        for entry in entriesToCancel {
+            entry.cancelAll()
+        }
+    }
+
     // MARK: - Coordinated API & Image Fetches
 
-    /// Fetches TMDB API JSON payload with custom mirror routing, 4.5s direct fetch (3.2s keyless no-VPN),
-    /// DoH direct-IP + official `api.tmdb.org` backup-domain fallback before counting toward the 3-strike
-    /// `.api` circuit breaker, and 0ms short-circuit when the `.api` circuit is already open.
+    private enum ApiRaceEvent: Sendable {
+        case primarySuccess(Data)
+        case primaryClientStatus
+        case primaryServerError
+        case primaryEmpty
+        case primaryTransportFailure(eligible: Bool)
+        case hedgeTriggered
+        case secondary(ApiFallbackOutcome)
+    }
+
+    private enum ImageRaceEvent: @unchecked Sendable {
+        case primarySuccess(Data, URLResponse)
+        case primaryClientStatus
+        case primaryServerError
+        case primaryEmpty
+        case primaryTransportFailure(eligible: Bool)
+        case hedgeTriggered
+        case secondary(ImageFallbackOutcome)
+    }
+
+    /// Fetches TMDB API JSON payload with custom mirror routing (graceful fallback on 5xx/transport error),
+    /// 4.5s direct fetch (3.2s keyless no-VPN), 1.2s no-VPN smart hedge onto `api.tmdb.org` + DoH direct-IP
+    /// before counting toward the 3-strike `.api` circuit breaker, and 0ms short-circuit when open.
     public func fetchApiData(
         urlString: String,
         session: URLSession,
@@ -1020,7 +1264,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     }
 
     /// Fetches TMDB API JSON payload with optional v4 `Authorization: Bearer <token>` header,
-    /// custom mirror routing, 4.5s direct fetch (3.2s keyless no-VPN), and DoH direct-IP + `api.tmdb.org` backup recovery.
+    /// custom mirror routing (with graceful fallback to official + backup + DoH when mirror fails),
+    /// 4.5s direct fetch (3.2s keyless no-VPN), and 1.2s no-VPN smart hedge onto `api.tmdb.org` + DoH.
     public func fetchApiData(
         urlString: String,
         bearerToken: String?,
@@ -1030,14 +1275,15 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     ) async -> Data? {
         if Task.isCancelled { return nil }
 
-        let clampedOverride = overrideTimeoutSeconds.map { max(0.1, $0) }
+        var effectiveOverride = overrideTimeoutSeconds.map { max(0.1, $0) }
         let trimmedBearer = bearerToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let customMirror = hasCustomApiMirror(storage: storage)
         if customMirror {
             guard let mirrorUrl = rewriteApiUrl(urlString, storage: storage) else {
                 return nil
             }
-            let mirrorTimeout = clampedOverride ?? Self.customMirrorTimeoutSeconds
+            let mirrorTimeout = effectiveOverride ?? Self.customMirrorTimeoutSeconds
+            let mirrorStart = CFAbsoluteTimeGetCurrent()
             var req = URLRequest(
                 url: mirrorUrl,
                 cachePolicy: .reloadIgnoringLocalCacheData,
@@ -1050,6 +1296,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 req.setValue("Bearer \(trimmedBearer)", forHTTPHeaderField: "Authorization")
             }
 
+            var shouldFallbackFromMirror = false
             do {
                 let (data, resp) = try await Self.performTimedRequest(
                     req,
@@ -1060,18 +1307,41 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                     if (200...299).contains(http.statusCode) {
                         return data
                     }
+                    if Self.isReachableHttpClientStatus(http.statusCode) {
+                        return nil
+                    }
                     if (500...599).contains(http.statusCode) {
                         noteTransportFailureEvent()
+                        shouldFallbackFromMirror = true
+                    } else {
+                        return nil
                     }
+                } else {
+                    return nil
                 }
-                return nil
             } catch is CancellationError {
                 return nil
             } catch {
                 if !Task.isCancelled {
                     noteTransportFailureEvent()
+                    shouldFallbackFromMirror = true
+                } else {
+                    return nil
                 }
+            }
+
+            guard shouldFallbackFromMirror,
+                  !Task.isCancelled,
+                  canAttemptDirect(host: .api),
+                  let directCandidate = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  (!trimmedBearer.isEmpty || Self.urlHasNonEmptyApiKey(directCandidate))
+            else {
                 return nil
+            }
+            if let cap = effectiveOverride {
+                let remaining = cap - (CFAbsoluteTimeGetCurrent() - mirrorStart)
+                guard remaining >= 0.25 else { return nil }
+                effectiveOverride = remaining
             }
         }
 
@@ -1092,7 +1362,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             includeRecentApiSuccess: false,
             storage: storage
         )
-        let probeTimeout = clampedOverride.map { min(baseProbeTimeout, $0) } ?? baseProbeTimeout
+        let probeTimeout = effectiveOverride.map { min(baseProbeTimeout, $0) } ?? baseProbeTimeout
         let directStart = CFAbsoluteTimeGetCurrent()
         var req = URLRequest(
             url: directUrl,
@@ -1106,168 +1376,257 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             req.setValue("Bearer \(trimmedBearer)", forHTTPHeaderField: "Authorization")
         }
 
-        do {
-            let (data, resp) = try await Self.performTimedRequest(
-                req,
-                session: session,
-                timeoutSeconds: probeTimeout
-            )
-            if let http = resp as? HTTPURLResponse {
-                if (200...299).contains(http.statusCode) {
-                    recordSuccess(for: .api)
-                    return data
+        let directHost = directUrl.host?.lowercased() ?? ""
+        let canUseDohBase = shouldAttemptDohFallback(for: session)
+        let shouldHedgeNoVpn = !vpnActive
+            && canUseDohBase
+            && directHost == TmdbHostKind.api.officialHost
+            && probeTimeout > (Self.noVpnHedgeDelaySeconds + 0.3)
+
+        let directRequest = req
+        let bearerForBackup = trimmedBearer
+        let useElevatedTimeout = vpnActive || hasApiKey
+        let allowDohCustom = allowDohFallbackWithCustomProtocol
+
+        enum FinalApiResolution {
+            case success(Data)
+            case reachableClient
+            case serverError
+            case empty
+            case transportFailed
+        }
+
+        let finalResolution: FinalApiResolution = await withTaskGroup(of: ApiRaceEvent.self) { group in
+            group.addTask {
+                do {
+                    let (data, resp) = try await Self.performTimedRequest(
+                        directRequest,
+                        session: session,
+                        timeoutSeconds: probeTimeout
+                    )
+                    if let http = resp as? HTTPURLResponse {
+                        if (200...299).contains(http.statusCode) {
+                            return .primarySuccess(data)
+                        }
+                        if Self.isReachableHttpClientStatus(http.statusCode) {
+                            return .primaryClientStatus
+                        }
+                        if (500...599).contains(http.statusCode) {
+                            return .primaryServerError
+                        }
+                    }
+                    return .primaryEmpty
+                } catch is CancellationError {
+                    return .primaryEmpty
+                } catch {
+                    let eligible = Self.isFallbackEligibleError(error) || allowDohCustom
+                    return .primaryTransportFailure(eligible: eligible)
                 }
-                if Self.isReachableHttpClientStatus(http.statusCode) {
-                    // Any HTTP 4xx proves network reachability: immediately clear consecutive failures & breaker.
-                    recordReachableHttpResponse(for: .api)
-                    return nil
-                }
-                if (500...599).contains(http.statusCode) {
-                    noteTransportFailureEvent()
-                }
-                // Non-2xx/non-4xx server response (e.g. 5xx): network is reachable, do not trip breaker.
-                return nil
             }
-            return nil
-        } catch is CancellationError {
-            return nil
-        } catch {
-            if Task.isCancelled { return nil }
 
-            let directElapsed = CFAbsoluteTimeGetCurrent() - directStart
-            let remainingOverrideBudget = clampedOverride.map { $0 - directElapsed }
-            let hasOverrideBudget = remainingOverrideBudget.map { $0 >= 0.2 } ?? true
-            let allowSecondaryFallback = hasOverrideBudget
-            let canUseDoh = allowSecondaryFallback && shouldAttemptDohFallback(for: session)
-            let directHost = directUrl.host?.lowercased() ?? ""
-            let canTryBackupApi: Bool = allowSecondaryFallback
-                && (directHost == TmdbHostKind.api.officialHost)
-            let backupUrl: URL? = canTryBackupApi ? Self.makeBackupApiUrl(from: directUrl) : nil
-            let useElevatedTimeout = vpnActive || hasApiKey
-            let baseBackupTimeout = useElevatedTimeout
-                ? Self.directProbeTimeoutSeconds
-                : Self.noVpnDirectProbeTimeoutSeconds
-            let baseDohTimeout = useElevatedTimeout
-                ? Self.dohFallbackTimeoutSeconds
-                : Self.noVpnDirectProbeTimeoutSeconds
-            let backupTimeout = remainingOverrideBudget.map { max(0.2, min(baseBackupTimeout, $0)) }
-                ?? baseBackupTimeout
-            let dohTimeout = remainingOverrideBudget.map { max(0.2, min(baseDohTimeout, $0)) }
-                ?? baseDohTimeout
-            let eligible = Self.isFallbackEligibleError(error) || allowDohFallbackWithCustomProtocol
+            if shouldHedgeNoVpn {
+                let hedgeDelayNs = UInt64(Self.noVpnHedgeDelaySeconds * 1_000_000_000)
+                group.addTask {
+                    try? await Task.sleep(nanoseconds: hedgeDelayNs)
+                    return .hedgeTriggered
+                }
+            }
 
-            var sawReachableApiClientStatus = false
-            if eligible && (canUseDoh || backupUrl != nil) {
-                let directRequest = req
-                let bearerForBackup = trimmedBearer
-                let (recoveredData, sawClientStatus): (Data?, Bool) = await withTaskGroup(of: ApiFallbackOutcome.self) { group in
-                    if canUseDoh && !directHost.isEmpty {
-                        group.addTask { [self] in
-                            guard let (fallbackData, fallbackHttp) = await self.fetchViaDohFallback(
-                                request: directRequest,
-                                host: directHost,
+            var secondaryStarted = false
+            var primaryFinished = false
+            var primaryFailedTransport = false
+            var pendingSecondaryTasks = 0
+            var sawClientStatus = false
+
+            func spawnSecondaryFallbackIfAllowed() {
+                guard !secondaryStarted else { return }
+                let elapsed = CFAbsoluteTimeGetCurrent() - directStart
+                let remainingOverrideBudget = effectiveOverride.map { $0 - elapsed }
+                let hasOverrideBudget = remainingOverrideBudget.map { $0 >= 0.2 } ?? true
+                guard hasOverrideBudget else { return }
+
+                let canUseDoh = canUseDohBase
+                let canTryBackupApi = (directHost == TmdbHostKind.api.officialHost)
+                let backupUrl: URL? = canTryBackupApi ? Self.makeBackupApiUrl(from: directUrl) : nil
+                guard canUseDoh || backupUrl != nil else { return }
+
+                secondaryStarted = true
+                let baseBackupTimeout = useElevatedTimeout
+                    ? Self.directProbeTimeoutSeconds
+                    : Self.noVpnDirectProbeTimeoutSeconds
+                let baseDohTimeout = useElevatedTimeout
+                    ? Self.dohFallbackTimeoutSeconds
+                    : Self.noVpnDirectProbeTimeoutSeconds
+                let backupTimeout = remainingOverrideBudget.map { max(0.2, min(baseBackupTimeout, $0)) }
+                    ?? baseBackupTimeout
+                let dohTimeout = remainingOverrideBudget.map { max(0.2, min(baseDohTimeout, $0)) }
+                    ?? baseDohTimeout
+
+                if canUseDoh && !directHost.isEmpty {
+                    pendingSecondaryTasks += 1
+                    group.addTask { [self] in
+                        guard let (fallbackData, fallbackHttp) = await self.fetchViaDohFallback(
+                            request: directRequest,
+                            host: directHost,
+                            connectTimeoutSeconds: dohTimeout
+                        ) else {
+                            return .secondary(ApiFallbackOutcome(data: nil, sawReachableClientStatus: false))
+                        }
+                        if (200...299).contains(fallbackHttp.statusCode) {
+                            return .secondary(ApiFallbackOutcome(data: fallbackData, sawReachableClientStatus: false))
+                        }
+                        return .secondary(ApiFallbackOutcome(
+                            data: nil,
+                            sawReachableClientStatus: Self.isReachableHttpClientStatus(fallbackHttp.statusCode)
+                        ))
+                    }
+                }
+
+                if let backupUrl = backupUrl {
+                    pendingSecondaryTasks += 1
+                    group.addTask { [self] in
+                        var backupReq = URLRequest(
+                            url: backupUrl,
+                            cachePolicy: .reloadIgnoringLocalCacheData,
+                            timeoutInterval: backupTimeout
+                        )
+                        backupReq.httpMethod = "GET"
+                        backupReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+                        backupReq.setValue("application/json", forHTTPHeaderField: "Accept")
+                        if !bearerForBackup.isEmpty {
+                            backupReq.setValue("Bearer \(bearerForBackup)", forHTTPHeaderField: "Authorization")
+                        }
+
+                        do {
+                            let (backupData, backupResp) = try await Self.performTimedRequest(
+                                backupReq,
+                                session: session,
+                                timeoutSeconds: backupTimeout
+                            )
+                            if let http = backupResp as? HTTPURLResponse {
+                                if (200...299).contains(http.statusCode) {
+                                    return .secondary(ApiFallbackOutcome(data: backupData, sawReachableClientStatus: false))
+                                }
+                                return .secondary(ApiFallbackOutcome(
+                                    data: nil,
+                                    sawReachableClientStatus: Self.isReachableHttpClientStatus(http.statusCode)
+                                ))
+                            }
+                            return .secondary(ApiFallbackOutcome(data: nil, sawReachableClientStatus: false))
+                        } catch is CancellationError {
+                            return .secondary(ApiFallbackOutcome(data: nil, sawReachableClientStatus: false))
+                        } catch {
+                            guard !Task.isCancelled, canUseDoh else {
+                                return .secondary(ApiFallbackOutcome(data: nil, sawReachableClientStatus: false))
+                            }
+                            guard let (dohBackupData, dohBackupHttp) = await self.fetchViaDohFallback(
+                                request: backupReq,
+                                host: Self.officialApiBackupHost,
                                 connectTimeoutSeconds: dohTimeout
                             ) else {
-                                return ApiFallbackOutcome(data: nil, sawReachableClientStatus: false)
+                                return .secondary(ApiFallbackOutcome(data: nil, sawReachableClientStatus: false))
                             }
-                            if (200...299).contains(fallbackHttp.statusCode) {
-                                return ApiFallbackOutcome(data: fallbackData, sawReachableClientStatus: false)
+                            if (200...299).contains(dohBackupHttp.statusCode) {
+                                return .secondary(ApiFallbackOutcome(data: dohBackupData, sawReachableClientStatus: false))
                             }
-                            return ApiFallbackOutcome(
+                            return .secondary(ApiFallbackOutcome(
                                 data: nil,
-                                sawReachableClientStatus: Self.isReachableHttpClientStatus(fallbackHttp.statusCode)
-                            )
+                                sawReachableClientStatus: Self.isReachableHttpClientStatus(dohBackupHttp.statusCode)
+                            ))
                         }
                     }
-
-                    if let backupUrl = backupUrl {
-                        group.addTask { [self] in
-                            var backupReq = URLRequest(
-                                url: backupUrl,
-                                cachePolicy: .reloadIgnoringLocalCacheData,
-                                timeoutInterval: backupTimeout
-                            )
-                            backupReq.httpMethod = "GET"
-                            backupReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
-                            backupReq.setValue("application/json", forHTTPHeaderField: "Accept")
-                            if !bearerForBackup.isEmpty {
-                                backupReq.setValue("Bearer \(bearerForBackup)", forHTTPHeaderField: "Authorization")
-                            }
-
-                            do {
-                                let (backupData, backupResp) = try await Self.performTimedRequest(
-                                    backupReq,
-                                    session: session,
-                                    timeoutSeconds: backupTimeout
-                                )
-                                if let http = backupResp as? HTTPURLResponse {
-                                    if (200...299).contains(http.statusCode) {
-                                        return ApiFallbackOutcome(data: backupData, sawReachableClientStatus: false)
-                                    }
-                                    return ApiFallbackOutcome(
-                                        data: nil,
-                                        sawReachableClientStatus: Self.isReachableHttpClientStatus(http.statusCode)
-                                    )
-                                }
-                                return ApiFallbackOutcome(data: nil, sawReachableClientStatus: false)
-                            } catch is CancellationError {
-                                return ApiFallbackOutcome(data: nil, sawReachableClientStatus: false)
-                            } catch {
-                                guard !Task.isCancelled, canUseDoh else {
-                                    return ApiFallbackOutcome(data: nil, sawReachableClientStatus: false)
-                                }
-                                guard let (dohBackupData, dohBackupHttp) = await self.fetchViaDohFallback(
-                                    request: backupReq,
-                                    host: Self.officialApiBackupHost,
-                                    connectTimeoutSeconds: dohTimeout
-                                ) else {
-                                    return ApiFallbackOutcome(data: nil, sawReachableClientStatus: false)
-                                }
-                                if (200...299).contains(dohBackupHttp.statusCode) {
-                                    return ApiFallbackOutcome(data: dohBackupData, sawReachableClientStatus: false)
-                                }
-                                return ApiFallbackOutcome(
-                                    data: nil,
-                                    sawReachableClientStatus: Self.isReachableHttpClientStatus(dohBackupHttp.statusCode)
-                                )
-                            }
-                        }
-                    }
-
-                    var sawClient = false
-                    while let outcome = await group.next() {
-                        if let validData = outcome.data {
-                            group.cancelAll()
-                            return (validData, false)
-                        }
-                        if outcome.sawReachableClientStatus {
-                            sawClient = true
-                        }
-                    }
-                    return (nil, sawClient)
-                }
-
-                sawReachableApiClientStatus = sawClientStatus
-                if let recoveredData = recoveredData {
-                    recordSuccess(for: .api)
-                    return recoveredData
                 }
             }
 
-            if sawReachableApiClientStatus {
-                recordReachableHttpResponse(for: .api)
-            } else if !Task.isCancelled {
+            while let event = await group.next() {
+                switch event {
+                case .primarySuccess(let data):
+                    group.cancelAll()
+                    return .success(data)
+                case .primaryClientStatus:
+                    group.cancelAll()
+                    return .reachableClient
+                case .primaryServerError:
+                    group.cancelAll()
+                    return .serverError
+                case .primaryEmpty:
+                    group.cancelAll()
+                    return .empty
+                case .primaryTransportFailure(let eligible):
+                    primaryFinished = true
+                    primaryFailedTransport = true
+                    if eligible {
+                        spawnSecondaryFallbackIfAllowed()
+                    }
+                    if pendingSecondaryTasks == 0 {
+                        group.cancelAll()
+                        return sawClientStatus ? .reachableClient : .transportFailed
+                    }
+                case .hedgeTriggered:
+                    if !primaryFinished {
+                        spawnSecondaryFallbackIfAllowed()
+                    }
+                case .secondary(let outcome):
+                    pendingSecondaryTasks = max(0, pendingSecondaryTasks - 1)
+                    if let validData = outcome.data {
+                        group.cancelAll()
+                        return .success(validData)
+                    }
+                    if outcome.sawReachableClientStatus {
+                        sawClientStatus = true
+                    }
+                    if primaryFinished && pendingSecondaryTasks == 0 {
+                        group.cancelAll()
+                        return sawClientStatus ? .reachableClient : (primaryFailedTransport ? .transportFailed : .empty)
+                    }
+                }
+            }
+
+            return sawClientStatus ? .reachableClient : (primaryFailedTransport ? .transportFailed : .empty)
+        }
+
+        switch finalResolution {
+        case .success(let data):
+            recordSuccess(for: .api)
+            return data
+        case .reachableClient:
+            recordReachableHttpResponse(for: .api)
+            return nil
+        case .serverError:
+            noteTransportFailureEvent()
+            return nil
+        case .empty:
+            return nil
+        case .transportFailed:
+            if !Task.isCancelled {
                 recordFailure(for: .api, storage: storage, hasConfiguredApiKey: hasApiKey)
             }
             return nil
         }
     }
 
+    /// Rewrites a custom TMDB image mirror URL back to the official `https://image.tmdb.org/t/p/<size>/...`
+    /// origin so dead/5xx custom mirrors can gracefully fall back to official CDN + `media.themoviedb.org` + DoH.
+    private static func makeOfficialImageFallbackUrl(from mirrorUrl: URL, preferredSize: TmdbImageSize) -> URL? {
+        let path = mirrorUrl.path
+        guard let tpRange = path.range(of: "/t/p/") else { return nil }
+        let afterTp = path[tpRange.upperBound...]
+        guard let slashIdx = afterTp.firstIndex(of: "/") else { return nil }
+        let filePart = afterTp[afterTp.index(after: slashIdx)...]
+        guard !filePart.isEmpty else { return nil }
+        let querySuffix: String
+        if let q = mirrorUrl.query, !q.isEmpty {
+            querySuffix = "?\(q)"
+        } else {
+            querySuffix = ""
+        }
+        return URL(string: "\(officialImageBaseUrl)/t/p/\(preferredSize.rawValue)/\(filePart)\(querySuffix)")
+    }
+
     /// Fetches a TMDB image after normalizing it to `preferredSize` and swapping to any configured
-    /// custom image mirror, applying `3.2s` direct probe when VPN is inactive with no key/recent API
-    /// reachability (or `4.5s` direct fetch + concurrent `media.themoviedb.org` / DoH recovery when
-    /// VPN is active, a TMDB API key is configured, or `.api` succeeded recently). Any HTTP 4xx client
-    /// response proves CDN reachability and immediately resets consecutive `.image` failure count.
+    /// custom image mirror (with graceful fallback to official CDN + `media.themoviedb.org` + DoH
+    /// if the custom mirror returns HTTP 5xx or fails transport). On no-VPN real networks, hedges
+    /// `media.themoviedb.org` + DoH after `1.2s` so DNS poisoning never burns the full probe timeout.
     public func fetchImageData(
         rawUrl: String,
         preferredSize: TmdbImageSize,
@@ -1278,9 +1637,9 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     ) async -> (Data, URLResponse)? {
         if Task.isCancelled { return nil }
 
-        let clampedOverride = overrideTimeoutSeconds.map { max(0.1, $0) }
+        var effectiveOverride = overrideTimeoutSeconds.map { max(0.1, $0) }
         let normalized = normalizeTmdbImageUrl(rawUrl, preferredSize: preferredSize, storage: storage)
-        guard let url = URL(string: normalized),
+        guard var url = URL(string: normalized),
               let host = url.host?.lowercased(),
               !host.isEmpty
         else {
@@ -1290,10 +1649,11 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         let customMirror = hasCustomImageMirror(storage: storage)
         let mirrorBase = effectiveImageBaseUrl(storage: storage).lowercased()
         let isUsingCustomMirror = customMirror && normalized.lowercased().hasPrefix(mirrorBase)
-        let isOfficialImageHost = host == TmdbHostKind.image.officialHost
+        var isOfficialImageHost = host == TmdbHostKind.image.officialHost
 
         if isUsingCustomMirror {
-            let mirrorTimeout = clampedOverride ?? Self.customMirrorTimeoutSeconds
+            let mirrorTimeout = effectiveOverride ?? Self.customMirrorTimeoutSeconds
+            let mirrorStart = CFAbsoluteTimeGetCurrent()
             var req = URLRequest(
                 url: url,
                 cachePolicy: .reloadIgnoringLocalCacheData,
@@ -1302,6 +1662,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             req.httpMethod = "GET"
             req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
             req.setValue("image/png,image/webp,image/*;q=0.8", forHTTPHeaderField: "Accept")
+
+            var shouldFallbackFromMirror = false
             do {
                 let (data, resp) = try await Self.performTimedRequest(
                     req,
@@ -1312,19 +1674,43 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                     if (200...299).contains(http.statusCode), !data.isEmpty {
                         return (data, resp)
                     }
+                    if Self.isReachableHttpClientStatus(http.statusCode) {
+                        return nil
+                    }
                     if (500...599).contains(http.statusCode) {
                         noteTransportFailureEvent()
+                        shouldFallbackFromMirror = true
+                    } else {
+                        return nil
                     }
+                } else {
+                    return nil
                 }
             } catch is CancellationError {
                 return nil
             } catch {
                 if !Task.isCancelled {
                     noteTransportFailureEvent()
+                    shouldFallbackFromMirror = true
+                } else {
+                    return nil
                 }
+            }
+
+            guard shouldFallbackFromMirror,
+                  !Task.isCancelled,
+                  canAttemptDirect(host: .image),
+                  let officialFallbackUrl = Self.makeOfficialImageFallbackUrl(from: url, preferredSize: preferredSize)
+            else {
                 return nil
             }
-            return nil
+            if let cap = effectiveOverride {
+                let remaining = cap - (CFAbsoluteTimeGetCurrent() - mirrorStart)
+                guard remaining >= 0.25 else { return nil }
+                effectiveOverride = remaining
+            }
+            url = officialFallbackUrl
+            isOfficialImageHost = true
         }
 
         if isOfficialImageHost {
@@ -1339,7 +1725,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             let baseProbeTimeout: TimeInterval = (vpnActive || resolvedHasApiKey || recentApiSuccess)
                 ? Self.directProbeTimeoutSeconds
                 : Self.noVpnDirectProbeTimeoutSeconds
-            let probeTimeout = clampedOverride.map { min(baseProbeTimeout, $0) } ?? baseProbeTimeout
+            let probeTimeout = effectiveOverride.map { min(baseProbeTimeout, $0) } ?? baseProbeTimeout
             let directStart = CFAbsoluteTimeGetCurrent()
             var req = URLRequest(
                 url: url,
@@ -1350,161 +1736,232 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
             req.setValue("image/png,image/webp,image/*;q=0.8", forHTTPHeaderField: "Accept")
 
-            do {
-                let (data, resp) = try await Self.performTimedRequest(
-                    req,
-                    session: session,
-                    timeoutSeconds: probeTimeout
-                )
-                if let http = resp as? HTTPURLResponse {
-                    if (200...299).contains(http.statusCode), !data.isEmpty {
-                        recordSuccess(for: .image)
-                        return (data, resp)
+            let canUseDohBase = shouldAttemptDohFallback(for: session)
+            let shouldHedgeNoVpn = !vpnActive
+                && canUseDohBase
+                && probeTimeout > (Self.noVpnHedgeDelaySeconds + 0.3)
+
+            let directRequest = req
+            let officialUrl = url
+            let useElevatedTimeout = vpnActive || recentApiSuccess || resolvedHasApiKey
+            let allowDohCustom = allowDohFallbackWithCustomProtocol
+
+            enum FinalImageResolution {
+                case success(Data, URLResponse)
+                case reachableClient
+                case serverError
+                case empty
+                case transportFailed
+            }
+
+            let finalResolution: FinalImageResolution = await withTaskGroup(of: ImageRaceEvent.self) { group in
+                group.addTask {
+                    do {
+                        let (data, resp) = try await Self.performTimedRequest(
+                            directRequest,
+                            session: session,
+                            timeoutSeconds: probeTimeout
+                        )
+                        if let http = resp as? HTTPURLResponse {
+                            if (200...299).contains(http.statusCode), !data.isEmpty {
+                                return .primarySuccess(data, resp)
+                            }
+                            if Self.isReachableHttpClientStatus(http.statusCode) {
+                                return .primaryClientStatus
+                            }
+                            if (500...599).contains(http.statusCode) {
+                                return .primaryServerError
+                            }
+                        }
+                        return .primaryEmpty
+                    } catch is CancellationError {
+                        return .primaryEmpty
+                    } catch {
+                        let eligible = Self.isFallbackEligibleError(error) || allowDohCustom
+                        return .primaryTransportFailure(eligible: eligible)
                     }
-                    if Self.isReachableHttpClientStatus(http.statusCode) {
-                        // Any HTTP 4xx proves the image CDN is reachable: immediately clear consecutive failures & breaker.
-                        recordReachableHttpResponse(for: .image)
-                    } else if (500...599).contains(http.statusCode) {
-                        noteTransportFailureEvent()
-                    }
-                    return nil
                 }
-                return nil
-            } catch is CancellationError {
-                return nil
-            } catch {
-                if Task.isCancelled { return nil }
 
-                let directElapsed = CFAbsoluteTimeGetCurrent() - directStart
-                let remainingOverrideBudget = clampedOverride.map { $0 - directElapsed }
-                let hasOverrideBudget = remainingOverrideBudget.map { $0 >= 0.2 } ?? true
-                // Allow concurrent `media.themoviedb.org` + DoH fallback even when VPN is inactive
-                // so no-VPN iPad/iPhone clients can recover from DNS poisoning before tripping the breaker,
-                // while strictly respecting `overrideTimeoutSeconds`.
-                let allowSecondaryFallback = hasOverrideBudget
-                let canUseDoh = allowSecondaryFallback && shouldAttemptDohFallback(for: session)
-                let backupImageUrl = allowSecondaryFallback ? Self.makeBackupImageUrl(from: url) : nil
-                let useElevatedTimeout = vpnActive || recentApiSuccess || resolvedHasApiKey
-                let baseBackupTimeout: TimeInterval = useElevatedTimeout
-                    ? Self.directProbeTimeoutSeconds
-                    : Self.noVpnDirectProbeTimeoutSeconds
-                let baseDohTimeout: TimeInterval = useElevatedTimeout
-                    ? Self.dohFallbackTimeoutSeconds
-                    : Self.noVpnDirectProbeTimeoutSeconds
-                let backupTimeout: TimeInterval = remainingOverrideBudget.map { max(0.2, min(baseBackupTimeout, $0)) }
-                    ?? baseBackupTimeout
-                let dohTimeout: TimeInterval = remainingOverrideBudget.map { max(0.2, min(baseDohTimeout, $0)) }
-                    ?? baseDohTimeout
-                let eligible = Self.isFallbackEligibleError(error) || allowDohFallbackWithCustomProtocol
+                if shouldHedgeNoVpn {
+                    let hedgeDelayNs = UInt64(Self.noVpnHedgeDelaySeconds * 1_000_000_000)
+                    group.addTask {
+                        try? await Task.sleep(nanoseconds: hedgeDelayNs)
+                        return .hedgeTriggered
+                    }
+                }
 
-                var sawReachableHttpClientStatus = false
-                if eligible && (canUseDoh || backupImageUrl != nil) {
-                    let directRequest = req
-                    let (recovered, sawClientStatus): ((Data, URLResponse)?, Bool) = await withTaskGroup(
-                        of: ImageFallbackOutcome.self
-                    ) { group in
-                        if canUseDoh {
-                            group.addTask { [self] in
-                                guard let (fallbackData, fallbackHttp) = await self.fetchViaDohFallback(
-                                    request: directRequest,
-                                    host: TmdbHostKind.image.officialHost,
+                var secondaryStarted = false
+                var primaryFinished = false
+                var primaryFailedTransport = false
+                var pendingSecondaryTasks = 0
+                var sawClientStatus = false
+
+                func spawnSecondaryImageFallbackIfAllowed() {
+                    guard !secondaryStarted else { return }
+                    let elapsed = CFAbsoluteTimeGetCurrent() - directStart
+                    let remainingOverrideBudget = effectiveOverride.map { $0 - elapsed }
+                    let hasOverrideBudget = remainingOverrideBudget.map { $0 >= 0.2 } ?? true
+                    guard hasOverrideBudget else { return }
+
+                    let canUseDoh = canUseDohBase
+                    let backupImageUrl = Self.makeBackupImageUrl(from: officialUrl)
+                    guard canUseDoh || backupImageUrl != nil else { return }
+
+                    secondaryStarted = true
+                    let baseBackupTimeout: TimeInterval = useElevatedTimeout
+                        ? Self.directProbeTimeoutSeconds
+                        : Self.noVpnDirectProbeTimeoutSeconds
+                    let baseDohTimeout: TimeInterval = useElevatedTimeout
+                        ? Self.dohFallbackTimeoutSeconds
+                        : Self.noVpnDirectProbeTimeoutSeconds
+                    let backupTimeout: TimeInterval = remainingOverrideBudget.map { max(0.2, min(baseBackupTimeout, $0)) }
+                        ?? baseBackupTimeout
+                    let dohTimeout: TimeInterval = remainingOverrideBudget.map { max(0.2, min(baseDohTimeout, $0)) }
+                        ?? baseDohTimeout
+
+                    if canUseDoh {
+                        pendingSecondaryTasks += 1
+                        group.addTask { [self] in
+                            guard let (fallbackData, fallbackHttp) = await self.fetchViaDohFallback(
+                                request: directRequest,
+                                host: TmdbHostKind.image.officialHost,
+                                connectTimeoutSeconds: dohTimeout
+                            ) else {
+                                return .secondary(ImageFallbackOutcome(response: nil, sawReachableClientStatus: false))
+                            }
+                            if (200...299).contains(fallbackHttp.statusCode), !fallbackData.isEmpty {
+                                return .secondary(ImageFallbackOutcome(
+                                    response: (fallbackData, fallbackHttp as URLResponse),
+                                    sawReachableClientStatus: false
+                                ))
+                            }
+                            return .secondary(ImageFallbackOutcome(
+                                response: nil,
+                                sawReachableClientStatus: Self.isReachableHttpClientStatus(fallbackHttp.statusCode)
+                            ))
+                        }
+                    }
+
+                    if let backupImageUrl = backupImageUrl {
+                        pendingSecondaryTasks += 1
+                        group.addTask { [self] in
+                            var backupReq = URLRequest(
+                                url: backupImageUrl,
+                                cachePolicy: .reloadIgnoringLocalCacheData,
+                                timeoutInterval: backupTimeout
+                            )
+                            backupReq.httpMethod = "GET"
+                            backupReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+                            backupReq.setValue("image/png,image/webp,image/*;q=0.8", forHTTPHeaderField: "Accept")
+
+                            do {
+                                let (backupData, backupResp) = try await Self.performTimedRequest(
+                                    backupReq,
+                                    session: session,
+                                    timeoutSeconds: backupTimeout
+                                )
+                                if let http = backupResp as? HTTPURLResponse {
+                                    if (200...299).contains(http.statusCode), !backupData.isEmpty {
+                                        return .secondary(ImageFallbackOutcome(
+                                            response: (backupData, backupResp),
+                                            sawReachableClientStatus: false
+                                        ))
+                                    }
+                                    return .secondary(ImageFallbackOutcome(
+                                        response: nil,
+                                        sawReachableClientStatus: Self.isReachableHttpClientStatus(http.statusCode)
+                                    ))
+                                }
+                                return .secondary(ImageFallbackOutcome(response: nil, sawReachableClientStatus: false))
+                            } catch is CancellationError {
+                                return .secondary(ImageFallbackOutcome(response: nil, sawReachableClientStatus: false))
+                            } catch {
+                                guard !Task.isCancelled, canUseDoh else {
+                                    return .secondary(ImageFallbackOutcome(response: nil, sawReachableClientStatus: false))
+                                }
+                                guard let (dohData, dohHttp) = await self.fetchViaDohFallback(
+                                    request: backupReq,
+                                    host: Self.officialImageBackupHost,
                                     connectTimeoutSeconds: dohTimeout
                                 ) else {
-                                    return ImageFallbackOutcome(response: nil, sawReachableClientStatus: false)
+                                    return .secondary(ImageFallbackOutcome(response: nil, sawReachableClientStatus: false))
                                 }
-                                if (200...299).contains(fallbackHttp.statusCode), !fallbackData.isEmpty {
-                                    return ImageFallbackOutcome(
-                                        response: (fallbackData, fallbackHttp as URLResponse),
+                                if (200...299).contains(dohHttp.statusCode), !dohData.isEmpty {
+                                    return .secondary(ImageFallbackOutcome(
+                                        response: (dohData, dohHttp as URLResponse),
                                         sawReachableClientStatus: false
-                                    )
+                                    ))
                                 }
-                                return ImageFallbackOutcome(
+                                return .secondary(ImageFallbackOutcome(
                                     response: nil,
-                                    sawReachableClientStatus: Self.isReachableHttpClientStatus(fallbackHttp.statusCode)
-                                )
+                                    sawReachableClientStatus: Self.isReachableHttpClientStatus(dohHttp.statusCode)
+                                ))
                             }
                         }
-
-                        if let backupImageUrl = backupImageUrl {
-                            group.addTask { [self] in
-                                var backupReq = URLRequest(
-                                    url: backupImageUrl,
-                                    cachePolicy: .reloadIgnoringLocalCacheData,
-                                    timeoutInterval: backupTimeout
-                                )
-                                backupReq.httpMethod = "GET"
-                                backupReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
-                                backupReq.setValue("image/png,image/webp,image/*;q=0.8", forHTTPHeaderField: "Accept")
-
-                                do {
-                                    let (backupData, backupResp) = try await Self.performTimedRequest(
-                                        backupReq,
-                                        session: session,
-                                        timeoutSeconds: backupTimeout
-                                    )
-                                    if let http = backupResp as? HTTPURLResponse {
-                                        if (200...299).contains(http.statusCode), !backupData.isEmpty {
-                                            return ImageFallbackOutcome(
-                                                response: (backupData, backupResp),
-                                                sawReachableClientStatus: false
-                                            )
-                                        }
-                                        return ImageFallbackOutcome(
-                                            response: nil,
-                                            sawReachableClientStatus: Self.isReachableHttpClientStatus(http.statusCode)
-                                        )
-                                    }
-                                    return ImageFallbackOutcome(response: nil, sawReachableClientStatus: false)
-                                } catch is CancellationError {
-                                    return ImageFallbackOutcome(response: nil, sawReachableClientStatus: false)
-                                } catch {
-                                    guard !Task.isCancelled, canUseDoh else {
-                                        return ImageFallbackOutcome(response: nil, sawReachableClientStatus: false)
-                                    }
-                                    guard let (dohData, dohHttp) = await self.fetchViaDohFallback(
-                                        request: backupReq,
-                                        host: Self.officialImageBackupHost,
-                                        connectTimeoutSeconds: dohTimeout
-                                    ) else {
-                                        return ImageFallbackOutcome(response: nil, sawReachableClientStatus: false)
-                                    }
-                                    if (200...299).contains(dohHttp.statusCode), !dohData.isEmpty {
-                                        return ImageFallbackOutcome(
-                                            response: (dohData, dohHttp as URLResponse),
-                                            sawReachableClientStatus: false
-                                        )
-                                    }
-                                    return ImageFallbackOutcome(
-                                        response: nil,
-                                        sawReachableClientStatus: Self.isReachableHttpClientStatus(dohHttp.statusCode)
-                                    )
-                                }
-                            }
-                        }
-
-                        var sawClient = false
-                        while let outcome = await group.next() {
-                            if let valid = outcome.response {
-                                group.cancelAll()
-                                return (valid, false)
-                            }
-                            if outcome.sawReachableClientStatus {
-                                sawClient = true
-                            }
-                        }
-                        return (nil, sawClient)
-                    }
-
-                    sawReachableHttpClientStatus = sawClientStatus
-                    if let recovered = recovered {
-                        recordSuccess(for: .image)
-                        return recovered
                     }
                 }
 
-                if sawReachableHttpClientStatus {
-                    recordReachableHttpResponse(for: .image)
-                } else if !Task.isCancelled {
+                while let event = await group.next() {
+                    switch event {
+                    case .primarySuccess(let data, let resp):
+                        group.cancelAll()
+                        return .success(data, resp)
+                    case .primaryClientStatus:
+                        group.cancelAll()
+                        return .reachableClient
+                    case .primaryServerError:
+                        group.cancelAll()
+                        return .serverError
+                    case .primaryEmpty:
+                        group.cancelAll()
+                        return .empty
+                    case .primaryTransportFailure(let eligible):
+                        primaryFinished = true
+                        primaryFailedTransport = true
+                        if eligible {
+                            spawnSecondaryImageFallbackIfAllowed()
+                        }
+                        if pendingSecondaryTasks == 0 {
+                            group.cancelAll()
+                            return sawClientStatus ? .reachableClient : .transportFailed
+                        }
+                    case .hedgeTriggered:
+                        if !primaryFinished {
+                            spawnSecondaryImageFallbackIfAllowed()
+                        }
+                    case .secondary(let outcome):
+                        pendingSecondaryTasks = max(0, pendingSecondaryTasks - 1)
+                        if let valid = outcome.response {
+                            group.cancelAll()
+                            return .success(valid.0, valid.1)
+                        }
+                        if outcome.sawReachableClientStatus {
+                            sawClientStatus = true
+                        }
+                        if primaryFinished && pendingSecondaryTasks == 0 {
+                            group.cancelAll()
+                            return sawClientStatus ? .reachableClient : (primaryFailedTransport ? .transportFailed : .empty)
+                        }
+                    }
+                }
+
+                return sawClientStatus ? .reachableClient : (primaryFailedTransport ? .transportFailed : .empty)
+            }
+
+            switch finalResolution {
+            case .success(let data, let resp):
+                recordSuccess(for: .image)
+                return (data, resp)
+            case .reachableClient:
+                recordReachableHttpResponse(for: .image)
+                return nil
+            case .serverError:
+                noteTransportFailureEvent()
+                return nil
+            case .empty:
+                return nil
+            case .transportFailed:
+                if !Task.isCancelled {
                     recordFailure(for: .image, storage: storage, hasConfiguredApiKey: resolvedHasApiKey)
                 }
                 return nil
@@ -1512,7 +1969,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         }
 
         // Non-TMDB image URL fallback
-        let nonTmdbTimeout = clampedOverride.map { min(6.0, $0) } ?? 6.0
+        let nonTmdbTimeout = effectiveOverride.map { min(6.0, $0) } ?? 6.0
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: nonTmdbTimeout)
         req.httpMethod = "GET"
         req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
@@ -1526,6 +1983,706 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             return nil
         }
         return nil
+    }
+
+    // MARK: - Manual Scrape Multi-Search, Direct ID Hydration & Connectivity Diagnostic
+
+    /// Searches TMDB (`movie` / `tv`) for manual scrape candidate picking, supporting API Key / Bearer token,
+    /// keyless custom API reverse-proxy mirror, and built-in read-only `www.themoviedb.org` fallback.
+    public func searchMultiCandidates(
+        query: String,
+        year: String? = nil,
+        apiKey: String = "",
+        session: URLSession,
+        storage: IOSStorageManager = .shared,
+        limit: Int = 8,
+        overrideTimeoutSeconds: TimeInterval? = 6.0
+    ) async -> [TmdbSearchCandidate] {
+        if Task.isCancelled { return [] }
+        let cleaned = EpisodeScraperService.cleanSeriesTitle(query)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveQuery = cleaned.isEmpty ? query.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
+        guard !effectiveQuery.isEmpty else { return [] }
+
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveKey = trimmedKey.isEmpty ? storage.tmdbApiKey().trimmingCharacters(in: .whitespacesAndNewlines) : trimmedKey
+        let customMirror = hasCustomApiMirror(storage: storage)
+
+        if !effectiveKey.isEmpty || customMirror {
+            if var comps = URLComponents(string: "\(Self.officialApiBaseUrl)/3/search/multi") {
+                let bearerToken: String? = Self.isV4BearerToken(effectiveKey) ? effectiveKey : nil
+                var queryItems: [URLQueryItem] = []
+                if !effectiveKey.isEmpty && bearerToken == nil {
+                    queryItems.append(URLQueryItem(name: "api_key", value: effectiveKey))
+                }
+                queryItems.append(contentsOf: [
+                    URLQueryItem(name: "query", value: effectiveQuery),
+                    URLQueryItem(name: "language", value: "zh-CN"),
+                    URLQueryItem(name: "include_adult", value: "false"),
+                ])
+                comps.queryItems = queryItems
+                if let urlString = comps.url?.absoluteString,
+                   let data = await fetchApiData(
+                       urlString: urlString,
+                       bearerToken: bearerToken,
+                       session: session,
+                       storage: storage,
+                       overrideTimeoutSeconds: overrideTimeoutSeconds
+                   ),
+                   !Task.isCancelled
+                {
+                    let parsed = parseSearchMultiCandidates(
+                        from: data,
+                        query: effectiveQuery,
+                        year: year,
+                        storage: storage,
+                        limit: max(1, limit)
+                    )
+                    if !parsed.isEmpty {
+                        return parsed
+                    }
+                }
+            }
+        }
+
+        // Keyless or empty-mirror fallback: read-only www.themoviedb.org/search
+        guard supportsReadOnlyFallback,
+              canAttemptDirect(host: .api),
+              !Task.isCancelled,
+              let searchUrl = Self.makeOfficialWebUrl(
+                  path: "/search",
+                  queryItems: [URLQueryItem(name: "query", value: effectiveQuery)]
+              ),
+              let html = await fetchReadOnlyWebHtml(
+                  url: searchUrl,
+                  session: session,
+                  overrideTimeoutSeconds: overrideTimeoutSeconds
+              ),
+              !Task.isCancelled
+        else {
+            return []
+        }
+        return parseReadOnlyTmdbSearchCandidates(
+            from: html,
+            query: effectiveQuery,
+            year: year,
+            storage: storage,
+            limit: max(1, limit)
+        )
+    }
+
+    /// Fetches `/3/{mediaType}/{tmdbId}/images` (or read-only web `/images/{logos,posters,backdrops}` when keyless)
+    /// directly by TMDB ID for high-precision manual scrape hydration.
+    public func fetchImagesJsonByTmdbId(
+        mediaType: String,
+        tmdbId: Int,
+        originalLanguage: String? = nil,
+        apiKey: String = "",
+        session: URLSession,
+        storage: IOSStorageManager = .shared,
+        overrideTimeoutSeconds: TimeInterval? = 6.0
+    ) async -> [String: Any]? {
+        let normalizedType = mediaType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard (normalizedType == "movie" || normalizedType == "tv"),
+              tmdbId > 0,
+              !Task.isCancelled
+        else {
+            return nil
+        }
+
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveKey = trimmedKey.isEmpty ? storage.tmdbApiKey().trimmingCharacters(in: .whitespacesAndNewlines) : trimmedKey
+        let customMirror = hasCustomApiMirror(storage: storage)
+
+        if !effectiveKey.isEmpty || customMirror {
+            if var comps = URLComponents(string: "\(Self.officialApiBaseUrl)/3/\(normalizedType)/\(tmdbId)/images") {
+                let bearerToken: String? = Self.isV4BearerToken(effectiveKey) ? effectiveKey : nil
+                var queryItems: [URLQueryItem] = []
+                if !effectiveKey.isEmpty && bearerToken == nil {
+                    queryItems.append(URLQueryItem(name: "api_key", value: effectiveKey))
+                }
+                let effectiveLang = Self.effectiveIncludeImageLanguage(
+                    base: Self.sharedIncludeImageLanguage,
+                    originalLanguage: originalLanguage
+                )
+                queryItems.append(URLQueryItem(name: "include_image_language", value: effectiveLang))
+                comps.queryItems = queryItems
+                if let urlString = comps.url?.absoluteString,
+                   let data = await fetchApiData(
+                       urlString: urlString,
+                       bearerToken: bearerToken,
+                       session: session,
+                       storage: storage,
+                       overrideTimeoutSeconds: overrideTimeoutSeconds
+                   ),
+                   !Task.isCancelled,
+                   let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                {
+                    return root
+                }
+            }
+        }
+
+        guard supportsReadOnlyFallback, canAttemptDirect(host: .api), !Task.isCancelled else {
+            return nil
+        }
+        let logosUrl = Self.makeOfficialWebUrl(path: "/\(normalizedType)/\(tmdbId)/images/logos")
+        let postersUrl = Self.makeOfficialWebUrl(path: "/\(normalizedType)/\(tmdbId)/images/posters")
+        let backdropsUrl = Self.makeOfficialWebUrl(path: "/\(normalizedType)/\(tmdbId)/images/backdrops")
+
+        let (logosHtml, postersHtml, backdropsHtml): (String?, String?, String?) = await withTaskGroup(
+            of: (String, String?).self
+        ) { group in
+            if let lUrl = logosUrl {
+                group.addTask { [self] in
+                    ("logos", await self.fetchReadOnlyWebHtml(url: lUrl, session: session, overrideTimeoutSeconds: overrideTimeoutSeconds))
+                }
+            }
+            if let pUrl = postersUrl {
+                group.addTask { [self] in
+                    ("posters", await self.fetchReadOnlyWebHtml(url: pUrl, session: session, overrideTimeoutSeconds: overrideTimeoutSeconds))
+                }
+            }
+            if let bUrl = backdropsUrl {
+                group.addTask { [self] in
+                    ("backdrops", await self.fetchReadOnlyWebHtml(url: bUrl, session: session, overrideTimeoutSeconds: overrideTimeoutSeconds))
+                }
+            }
+            var lRes: String?
+            var pRes: String?
+            var bRes: String?
+            for await (kind, html) in group {
+                if kind == "logos" { lRes = html }
+                if kind == "posters" { pRes = html }
+                if kind == "backdrops" { bRes = html }
+            }
+            return (lRes, pRes, bRes)
+        }
+
+        let logos = logosHtml.map { Self.parseReadOnlyTmdbImagesPage(html: $0, kind: "logos") } ?? []
+        let posters = postersHtml.map { Self.parseReadOnlyTmdbImagesPage(html: $0, kind: "posters") } ?? []
+        let backdrops = backdropsHtml.map { Self.parseReadOnlyTmdbImagesPage(html: $0, kind: "backdrops") } ?? []
+        guard !logos.isEmpty || !posters.isEmpty || !backdrops.isEmpty else {
+            return nil
+        }
+        return [
+            "id": tmdbId,
+            "logos": logos,
+            "posters": posters,
+            "backdrops": backdrops,
+            "_marco_media_type": normalizedType,
+        ]
+    }
+
+    /// Fetches `/3/{mediaType}/{tmdbId}?language=zh-CN` summary metadata (synopsis, rating, episode count,
+    /// official `poster_path` & `backdrop_path`, `original_title`) for manual scrape hydration.
+    public func fetchDetailSummaryByTmdbId(
+        mediaType: String,
+        tmdbId: Int,
+        apiKey: String = "",
+        session: URLSession,
+        storage: IOSStorageManager = .shared,
+        overrideTimeoutSeconds: TimeInterval? = 5.0
+    ) async -> TmdbDetailSummary? {
+        let normalizedType = mediaType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard (normalizedType == "movie" || normalizedType == "tv"),
+              tmdbId > 0,
+              !Task.isCancelled
+        else {
+            return nil
+        }
+
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveKey = trimmedKey.isEmpty ? storage.tmdbApiKey().trimmingCharacters(in: .whitespacesAndNewlines) : trimmedKey
+        let customMirror = hasCustomApiMirror(storage: storage)
+        guard !effectiveKey.isEmpty || customMirror else {
+            return nil
+        }
+
+        guard var comps = URLComponents(string: "\(Self.officialApiBaseUrl)/3/\(normalizedType)/\(tmdbId)") else {
+            return nil
+        }
+        let bearerToken: String? = Self.isV4BearerToken(effectiveKey) ? effectiveKey : nil
+        var queryItems: [URLQueryItem] = []
+        if !effectiveKey.isEmpty && bearerToken == nil {
+            queryItems.append(URLQueryItem(name: "api_key", value: effectiveKey))
+        }
+        queryItems.append(URLQueryItem(name: "language", value: "zh-CN"))
+        comps.queryItems = queryItems
+        guard let urlString = comps.url?.absoluteString,
+              let data = await fetchApiData(
+                  urlString: urlString,
+                  bearerToken: bearerToken,
+                  session: session,
+                  storage: storage,
+                  overrideTimeoutSeconds: overrideTimeoutSeconds
+              ),
+              !Task.isCancelled,
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else {
+            return nil
+        }
+
+        let title = ((root["title"] as? String) ?? (root["name"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let originalTitle = ((root["original_title"] as? String) ?? (root["original_name"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawDate = (root["release_date"] as? String) ?? (root["first_air_date"] as? String)
+        let year = Self.extractFourDigitYear(rawDate).map(String.init) ?? ""
+        let overview = ((root["overview"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let voteAverage = (root["vote_average"] as? NSNumber)?.doubleValue ?? 0.0
+        let episodeCount = max(0, (root["number_of_episodes"] as? NSNumber)?.intValue ?? 0)
+        let originalLanguage = ((root["original_language"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let originCountries = ((root["origin_country"] as? [String]) ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
+            .filter { !$0.isEmpty }
+
+        let posterUrl: String = {
+            let raw = ((root["poster_path"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty else { return "" }
+            let path = raw.hasPrefix("/") ? raw : "/\(raw)"
+            return normalizeTmdbImageUrl("\(Self.officialImageBaseUrl)/t/p/w1280\(path)", preferredSize: .hero, storage: storage)
+        }()
+        let backdropUrl: String = {
+            let raw = ((root["backdrop_path"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty else { return "" }
+            let path = raw.hasPrefix("/") ? raw : "/\(raw)"
+            return normalizeTmdbImageUrl("\(Self.officialImageBaseUrl)/t/p/original\(path)", preferredSize: .heroOriginal, storage: storage)
+        }()
+
+        return TmdbDetailSummary(
+            id: tmdbId,
+            mediaType: normalizedType,
+            title: title.isEmpty ? originalTitle : title,
+            originalTitle: originalTitle,
+            year: year,
+            overview: overview,
+            voteAverage: voteAverage,
+            episodeCount: episodeCount,
+            posterUrl: posterUrl,
+            backdropUrl: backdropUrl,
+            originalLanguage: originalLanguage,
+            originCountries: originCountries
+        )
+    }
+
+    /// Runs a live connectivity diagnostic against the active TMDB API route and Image CDN / reverse proxy.
+    public func testConnectivity(
+        apiKey: String = "",
+        session: URLSession,
+        storage: IOSStorageManager = .shared
+    ) async -> TmdbConnectivityReport {
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveKey = trimmedKey.isEmpty ? storage.tmdbApiKey().trimmingCharacters(in: .whitespacesAndNewlines) : trimmedKey
+        let hasCustomApi = hasCustomApiMirror(storage: storage)
+        let hasCustomImg = hasCustomImageMirror(storage: storage)
+        let apiBase = effectiveApiBaseUrl(storage: storage)
+        let imgBase = effectiveImageBaseUrl(storage: storage)
+        let vpnActive = networkCoordinator.isVpnOrProxyActive
+
+        let apiRouteLabel = hasCustomApi
+            ? "自定义 API 镜像 (\(apiBase))"
+            : (effectiveKey.isEmpty ? "官方网页只读通道 (www.themoviedb.org + DoH)" : "官方 API (api.themoviedb.org / api.tmdb.org + DoH)")
+        let imageRouteLabel = hasCustomImg
+            ? "自定义图片镜像 (\(imgBase))"
+            : "官方图床 (image.tmdb.org / media.themoviedb.org + DoH)"
+
+        // Probe API
+        let apiStart = CFAbsoluteTimeGetCurrent()
+        var apiReachable = false
+        var apiAuthValid = false
+        var apiStatusCode: Int?
+        var discoveredImagePath: String?
+
+        if !effectiveKey.isEmpty || hasCustomApi {
+            let bearerToken: String? = Self.isV4BearerToken(effectiveKey) ? effectiveKey : nil
+            var comps = URLComponents(string: "\(Self.officialApiBaseUrl)/3/configuration")
+            if !effectiveKey.isEmpty && bearerToken == nil {
+                comps?.queryItems = [URLQueryItem(name: "api_key", value: effectiveKey)]
+            }
+            if let probeUrlString = comps?.url?.absoluteString {
+                if let directProbeTarget = hasCustomApi ? rewriteApiUrl(probeUrlString, storage: storage) : URL(string: probeUrlString) {
+                    var req = URLRequest(url: directProbeTarget, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4.5)
+                    req.httpMethod = "GET"
+                    req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+                    req.setValue("application/json", forHTTPHeaderField: "Accept")
+                    if let bearer = bearerToken {
+                        req.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+                    }
+                    if let (data, resp) = try? await Self.performTimedRequest(req, session: session, timeoutSeconds: 4.5),
+                       let http = resp as? HTTPURLResponse
+                    {
+                        apiStatusCode = http.statusCode
+                        if (200...299).contains(http.statusCode), !data.isEmpty {
+                            apiReachable = true
+                            apiAuthValid = true
+                        } else if http.statusCode == 401 || http.statusCode == 403 {
+                            apiReachable = true
+                            apiAuthValid = false
+                        } else if (400..<500).contains(http.statusCode) {
+                            apiReachable = true
+                            apiAuthValid = true
+                        }
+                    }
+                }
+                if !apiReachable {
+                    if let recovered = await fetchApiData(
+                        urlString: probeUrlString,
+                        bearerToken: bearerToken,
+                        session: session,
+                        storage: storage,
+                        overrideTimeoutSeconds: 5.0
+                    ), !recovered.isEmpty {
+                        apiReachable = true
+                        apiAuthValid = true
+                        apiStatusCode = 200
+                    }
+                }
+            }
+        } else if let webUrl = Self.makeOfficialWebUrl(path: "/search", queryItems: [URLQueryItem(name: "query", value: "Inception")]) {
+            if let html = await fetchReadOnlyWebHtml(url: webUrl, session: session, overrideTimeoutSeconds: 5.0),
+               !html.isEmpty
+            {
+                apiReachable = true
+                apiAuthValid = true
+                apiStatusCode = 200
+                let fullRange = NSRange(html.startIndex..., in: html)
+                if let imgMatch = Self.webImageFilePathRegex.firstMatch(in: html, range: fullRange),
+                   let fileRange = Range(imgMatch.range(at: 2), in: html)
+                {
+                    discoveredImagePath = "/\(html[fileRange])"
+                }
+            }
+        }
+        let apiLatencyMs = max(1, Int((CFAbsoluteTimeGetCurrent() - apiStart) * 1000))
+
+        // Probe Image CDN
+        let imageStart = CFAbsoluteTimeGetCurrent()
+        var imageReachable = false
+        var imageStatusCode: Int?
+        let probeImagePath = discoveredImagePath ?? "/marco_connectivity_probe.png"
+        let rawProbeImageUrl = "\(Self.officialImageBaseUrl)/t/p/w500\(probeImagePath)"
+        let normalizedProbeUrlStr = normalizeTmdbImageUrl(rawProbeImageUrl, preferredSize: .card, storage: storage)
+        if let probeImgUrl = URL(string: normalizedProbeUrlStr) {
+            var imgReq = URLRequest(url: probeImgUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4.5)
+            imgReq.httpMethod = "GET"
+            imgReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+            imgReq.setValue("image/png,image/webp,image/*;q=0.8", forHTTPHeaderField: "Accept")
+            if let (_, resp) = try? await Self.performTimedRequest(imgReq, session: session, timeoutSeconds: 4.5),
+               let http = resp as? HTTPURLResponse
+            {
+                imageStatusCode = http.statusCode
+                if (200...299).contains(http.statusCode) || (discoveredImagePath == nil && (400..<500).contains(http.statusCode)) {
+                    imageReachable = true
+                }
+            }
+            if !imageReachable, !hasCustomImg {
+                // Retry via official backup domain `media.themoviedb.org` + DoH
+                if let backupUrl = Self.makeBackupImageUrl(from: probeImgUrl) {
+                    var backupReq = imgReq
+                    backupReq.url = backupUrl
+                    if let (_, resp) = try? await Self.performTimedRequest(backupReq, session: session, timeoutSeconds: 4.0),
+                       let http = resp as? HTTPURLResponse
+                    {
+                        imageStatusCode = http.statusCode
+                        if (200...299).contains(http.statusCode) || (discoveredImagePath == nil && (400..<500).contains(http.statusCode)) {
+                            imageReachable = true
+                        }
+                    }
+                }
+                if !imageReachable && shouldAttemptDohFallback(for: session) {
+                    if let (_, dohHttp) = await fetchViaDohFallback(
+                        request: imgReq,
+                        host: TmdbHostKind.image.officialHost,
+                        connectTimeoutSeconds: 4.0
+                    ) {
+                        imageStatusCode = dohHttp.statusCode
+                        if (200...299).contains(dohHttp.statusCode) || (discoveredImagePath == nil && (400..<500).contains(dohHttp.statusCode)) {
+                            imageReachable = true
+                        }
+                    }
+                }
+            }
+        }
+        let imageLatencyMs = max(1, Int((CFAbsoluteTimeGetCurrent() - imageStart) * 1000))
+
+        let apiLine: String
+        if apiReachable && apiAuthValid {
+            apiLine = "✅ API 连通正常（\(apiLatencyMs)ms）\n   线路：\(apiRouteLabel)"
+        } else if apiReachable && !apiAuthValid {
+            apiLine = "⚠️ API 节点连通，但 Key/Token 鉴权失败（HTTP \(apiStatusCode ?? 401)）\n   线路：\(apiRouteLabel)"
+        } else {
+            apiLine = "❌ API 当前不可达（\(apiLatencyMs)ms）\n   线路：\(apiRouteLabel)"
+        }
+
+        let imgLine: String
+        if imageReachable {
+            imgLine = "✅ 海报/艺术字图床连通正常（\(imageLatencyMs)ms）\n   线路：\(imageRouteLabel)"
+        } else {
+            imgLine = "❌ 图床当前不可达（\(imageLatencyMs)ms）\n   线路：\(imageRouteLabel)"
+        }
+
+        let advice: String
+        if apiReachable && apiAuthValid && imageReachable {
+            advice = "当前网络环境可直接稳定拉取 TMDB 官方高清海报与简体中文透明艺术字。"
+        } else if apiReachable && !apiAuthValid {
+            advice = "请检查「个人 TMDB API Key」是否粘贴完整（支持 v3 Key 或 v4 Bearer Token）。"
+        } else {
+            advice = "建议填写自建 TMDB API 反代镜像（反代 api.themoviedb.org）与图片镜像（反代 image.tmdb.org），或开启代理后重试。客户端已内置 DoH 与备用域名智能回退。"
+        }
+
+        let summaryText = "\(apiLine)\n\n\(imgLine)\n\n网络状态：\(vpnActive ? "已检测到 VPN / 代理" : "直连模式（已启用 DoH 与备用域名防污染）")\n\n\(advice)"
+        return TmdbConnectivityReport(
+            apiReachable: apiReachable,
+            apiAuthValid: apiAuthValid,
+            apiStatusCode: apiStatusCode,
+            apiLatencyMs: apiLatencyMs,
+            apiRouteLabel: apiRouteLabel,
+            imageReachable: imageReachable,
+            imageStatusCode: imageStatusCode,
+            imageLatencyMs: imageLatencyMs,
+            imageRouteLabel: imageRouteLabel,
+            isVpnOrProxyActive: vpnActive,
+            summaryText: summaryText
+        )
+    }
+
+    private func parseSearchMultiCandidates(
+        from data: Data,
+        query: String,
+        year: String?,
+        storage: IOSStorageManager,
+        limit: Int
+    ) -> [TmdbSearchCandidate] {
+        guard let decoded = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let results = decoded["results"] as? [[String: Any]]
+        else {
+            return []
+        }
+        let targetYear = Self.extractFourDigitYear(year)
+        var scored: [(candidate: TmdbSearchCandidate, score: Double)] = []
+        var seenKeys = Set<String>()
+
+        for (idx, item) in results.enumerated() {
+            let mediaType = ((item["media_type"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            guard mediaType == "movie" || mediaType == "tv",
+                  let id = (item["id"] as? NSNumber)?.intValue,
+                  id > 0
+            else {
+                continue
+            }
+            let dedupeKey = "\(mediaType)|\(id)"
+            guard seenKeys.insert(dedupeKey).inserted else { continue }
+
+            let title = ((item["title"] as? String) ?? (item["name"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let originalTitle = ((item["original_title"] as? String) ?? (item["original_name"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayTitle = title.isEmpty ? originalTitle : title
+            guard !displayTitle.isEmpty else { continue }
+
+            let rawDate = (item["release_date"] as? String) ?? (item["first_air_date"] as? String)
+            let candYearInt = Self.extractFourDigitYear(rawDate)
+            let candYear = candYearInt.map(String.init) ?? ""
+            let overview = ((item["overview"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let voteAverage = (item["vote_average"] as? NSNumber)?.doubleValue ?? 0.0
+            let origLang = ((item["original_language"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let originCountries = ((item["origin_country"] as? [String]) ?? [])
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
+                .filter { !$0.isEmpty }
+            let genreIds = ((item["genre_ids"] as? [NSNumber]) ?? []).map(\.intValue)
+
+            let posterUrl: String = {
+                let raw = ((item["poster_path"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !raw.isEmpty else { return "" }
+                let path = raw.hasPrefix("/") ? raw : "/\(raw)"
+                return normalizeTmdbImageUrl("\(Self.officialImageBaseUrl)/t/p/w1280\(path)", preferredSize: .hero, storage: storage)
+            }()
+            let backdropUrl: String = {
+                let raw = ((item["backdrop_path"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !raw.isEmpty else { return "" }
+                let path = raw.hasPrefix("/") ? raw : "/\(raw)"
+                return normalizeTmdbImageUrl("\(Self.officialImageBaseUrl)/t/p/original\(path)", preferredSize: .heroOriginal, storage: storage)
+            }()
+
+            var titleScore = 0
+            for t in [displayTitle, originalTitle] where !t.isEmpty {
+                titleScore = max(titleScore, CuratedDiscoveryService.titleMatchScore(targetTitle: query, candidateTitle: t))
+            }
+            var yearBonus = 0.0
+            if let ty = targetYear, let cy = candYearInt {
+                let delta = abs(cy - ty)
+                if delta == 0 { yearBonus = 45.0 }
+                else if delta == 1 { yearBonus = 15.0 }
+                else if delta > 2 { yearBonus = -20.0 }
+            }
+            let popularity = min(max(0.0, (item["popularity"] as? NSNumber)?.doubleValue ?? 0.0), 200.0) * 0.05
+            let orderBonus = max(0.0, 5.0 - Double(idx) * 0.4)
+            let totalScore = Double(titleScore) + yearBonus + popularity + orderBonus
+
+            scored.append((
+                TmdbSearchCandidate(
+                    id: id,
+                    mediaType: mediaType,
+                    title: displayTitle,
+                    originalTitle: originalTitle,
+                    year: candYear,
+                    overview: overview,
+                    voteAverage: voteAverage,
+                    posterUrl: posterUrl,
+                    backdropUrl: backdropUrl,
+                    originalLanguage: origLang,
+                    originCountries: originCountries,
+                    genreIds: genreIds
+                ),
+                totalScore
+            ))
+        }
+
+        return scored
+            .sorted { $0.score > $1.score }
+            .prefix(limit)
+            .map(\.candidate)
+    }
+
+    private func parseReadOnlyTmdbSearchCandidates(
+        from html: String,
+        query: String,
+        year: String?,
+        storage: IOSStorageManager,
+        limit: Int
+    ) -> [TmdbSearchCandidate] {
+        guard !html.isEmpty else { return [] }
+        let fullRange = NSRange(html.startIndex..., in: html)
+        let matches = Self.webSearchLinkRegex.matches(in: html, range: fullRange)
+        guard !matches.isEmpty else { return [] }
+
+        let targetYear = Self.extractFourDigitYear(year)
+        var cardOrder: [String] = []
+        var candidatesByKey: [String: (mediaType: String, id: Int, snippets: [String])] = [:]
+        for match in matches {
+            guard let typeRange = Range(match.range(at: 1), in: html),
+                  let idRange = Range(match.range(at: 2), in: html),
+                  let id = Int(html[idRange]),
+                  id > 0
+            else { continue }
+            let mediaType = String(html[typeRange]).lowercased()
+            let key = "\(mediaType)|\(id)"
+            let matchStart = Range(match.range, in: html)?.lowerBound ?? html.startIndex
+            let matchEnd = Range(match.range, in: html)?.upperBound ?? html.endIndex
+            let windowStart = html.index(matchStart, offsetBy: -260, limitedBy: html.startIndex) ?? html.startIndex
+            let windowEnd = html.index(matchEnd, offsetBy: 760, limitedBy: html.endIndex) ?? html.endIndex
+            let snippet = String(html[windowStart..<windowEnd])
+            if var existing = candidatesByKey[key] {
+                if existing.snippets.count < 3 {
+                    existing.snippets.append(snippet)
+                    candidatesByKey[key] = existing
+                }
+            } else {
+                cardOrder.append(key)
+                candidatesByKey[key] = (mediaType, id, [snippet])
+            }
+        }
+
+        var scored: [(candidate: TmdbSearchCandidate, score: Double)] = []
+        for (idx, key) in cardOrder.prefix(16).enumerated() {
+            guard let entry = candidatesByKey[key] else { continue }
+            let combined = entry.snippets.joined(separator: "\n")
+            let snippetRange = NSRange(combined.startIndex..., in: combined)
+            var matchedTitle = ""
+            var originalTitle = ""
+            for h2Match in Self.webTitleHeadingRegex.matches(in: combined, range: snippetRange) {
+                if let innerRange = Range(h2Match.range(at: 1), in: combined) {
+                    let rawH2 = String(combined[innerRange])
+                    let rawH2Range = NSRange(rawH2.startIndex..., in: rawH2)
+                    if let origMatch = Self.webOriginalTitleSpanRegex.firstMatch(in: rawH2, range: rawH2Range),
+                       let origRange = Range(origMatch.range(at: 1), in: rawH2)
+                    {
+                        let origText = Self.decodeBasicHtmlEntities(Self.stripWebHtmlTags(String(rawH2[origRange])))
+                        if !origText.isEmpty && originalTitle.isEmpty {
+                            originalTitle = origText
+                        }
+                    }
+                    let cleanedH2 = Self.decodeBasicHtmlEntities(Self.stripWebHtmlTags(rawH2))
+                    if !cleanedH2.isEmpty && matchedTitle.isEmpty {
+                        matchedTitle = cleanedH2
+                    }
+                }
+            }
+            if matchedTitle.isEmpty {
+                for attrMatch in Self.webAttrTitleRegex.matches(in: combined, range: snippetRange) {
+                    if let attrRange = Range(attrMatch.range(at: 1), in: combined) {
+                        let val = Self.decodeBasicHtmlEntities(String(combined[attrRange]))
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !val.isEmpty {
+                            matchedTitle = val
+                            break
+                        }
+                    }
+                }
+            }
+            guard !matchedTitle.isEmpty else { continue }
+
+            var candYearInt: Int?
+            if let dateMatch = Self.webReleaseDateSpanRegex.firstMatch(in: combined, range: snippetRange),
+               let dateRange = Range(dateMatch.range(at: 1), in: combined)
+            {
+                candYearInt = Self.extractFourDigitYear(Self.stripWebHtmlTags(String(combined[dateRange])))
+            }
+
+            var posterUrl = ""
+            if let imgMatch = Self.webImageFilePathRegex.firstMatch(in: combined, range: snippetRange),
+               let fileRange = Range(imgMatch.range(at: 2), in: combined)
+            {
+                let fileName = String(combined[fileRange])
+                if !fileName.lowercased().hasSuffix(".svg") {
+                    posterUrl = normalizeTmdbImageUrl(
+                        "\(Self.officialImageBaseUrl)/t/p/w1280/\(fileName)",
+                        preferredSize: .hero,
+                        storage: storage
+                    )
+                }
+            }
+
+            var titleScore = 0
+            for t in [matchedTitle, originalTitle] where !t.isEmpty {
+                titleScore = max(titleScore, CuratedDiscoveryService.titleMatchScore(targetTitle: query, candidateTitle: t))
+            }
+            var yearBonus = 0.0
+            if let ty = targetYear, let cy = candYearInt {
+                let delta = abs(cy - ty)
+                if delta == 0 { yearBonus = 45.0 }
+                else if delta == 1 { yearBonus = 15.0 }
+                else if delta > 2 { yearBonus = -20.0 }
+            }
+            let totalScore = Double(titleScore) + yearBonus + max(0.0, 6.0 - Double(idx) * 0.5)
+            scored.append((
+                TmdbSearchCandidate(
+                    id: entry.id,
+                    mediaType: entry.mediaType,
+                    title: matchedTitle,
+                    originalTitle: originalTitle,
+                    year: candYearInt.map(String.init) ?? "",
+                    overview: "",
+                    voteAverage: 0.0,
+                    posterUrl: posterUrl,
+                    backdropUrl: "",
+                    originalLanguage: "",
+                    originCountries: [],
+                    genreIds: []
+                ),
+                totalScore
+            ))
+        }
+
+        return scored
+            .sorted { $0.score > $1.score }
+            .prefix(limit)
+            .map(\.candidate)
     }
 
     // MARK: - Shared TMDB `/images` Cache & Clean Textless Key-Art Selection
@@ -1934,6 +3091,20 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                             mergedRoot["_marco_genre_ids"] = parentGenreIds
                         }
                     }
+                    let curOfficialPoster = (mergedRoot["_marco_official_poster_path"] as? String) ?? ""
+                    if curOfficialPoster.isEmpty,
+                       let parentOfficialPoster = parentRoot["_marco_official_poster_path"] as? String,
+                       !parentOfficialPoster.isEmpty
+                    {
+                        mergedRoot["_marco_official_poster_path"] = parentOfficialPoster
+                    }
+                    let curOfficialBackdrop = (mergedRoot["_marco_official_backdrop_path"] as? String) ?? ""
+                    if curOfficialBackdrop.isEmpty,
+                       let parentOfficialBackdrop = parentRoot["_marco_official_backdrop_path"] as? String,
+                       !parentOfficialBackdrop.isEmpty
+                    {
+                        mergedRoot["_marco_official_backdrop_path"] = parentOfficialBackdrop
+                    }
                     if let mergedData = try? JSONSerialization.data(withJSONObject: mergedRoot) {
                         finalData = mergedData
                     }
@@ -2062,6 +3233,29 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         guard var root = (try? JSONSerialization.jsonObject(with: imagesData)) as? [String: Any] else {
             return nil
         }
+        var existingPosters = (root["posters"] as? [[String: Any]]) ?? []
+        if !match.posterPath.isEmpty {
+            let alreadyContainsOfficial = existingPosters.contains { entry in
+                guard let raw = (entry["file_path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !raw.isEmpty
+                else { return false }
+                let normalized = raw.hasPrefix("/") ? raw : "/\(raw)"
+                return normalized == match.posterPath
+            }
+            if !alreadyContainsOfficial {
+                existingPosters.append([
+                    "file_path": match.posterPath,
+                    "iso_639_1": match.originalLanguage.isEmpty ? "zh" : match.originalLanguage,
+                    "aspect_ratio": 0.667,
+                    "width": 1000,
+                    "height": 1500,
+                    "vote_average": 6.0,
+                    "vote_count": 3,
+                ])
+                root["posters"] = existingPosters
+            }
+            root["_marco_official_poster_path"] = match.posterPath
+        }
         let existingBackdrops = (root["backdrops"] as? [[String: Any]]) ?? []
         if existingBackdrops.isEmpty && !match.backdropPath.isEmpty {
             root["backdrops"] = [[
@@ -2073,6 +3267,9 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 "vote_average": 5.0,
                 "vote_count": 1,
             ]]
+        }
+        if !match.backdropPath.isEmpty {
+            root["_marco_official_backdrop_path"] = match.backdropPath
         }
         root["_marco_original_language"] = match.originalLanguage
         root["_marco_origin_country"] = match.originCountries
@@ -2955,6 +4152,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     ) -> String? {
         let rawPosters = (root["posters"] as? [[String: Any]]) ?? []
         let rawBackdrops = (root["backdrops"] as? [[String: Any]]) ?? []
+        let officialPosterPath = (root["_marco_official_poster_path"] as? String)
+        let officialBackdropPath = (root["_marco_official_backdrop_path"] as? String)
 
         let hasExplicitAspect = (targetAspectRatio != nil && targetAspectRatio!.isFinite && targetAspectRatio! > 0.0)
         let resolvedBucket: HeroArtworkAspectBucket = hasExplicitAspect
@@ -2970,7 +4169,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 isBackdrop: false,
                 targetAspect: resolvedTargetAspect,
                 allowNearSquareRange: false,
-                minLandscapeAspect: 1.35
+                minLandscapeAspect: 1.35,
+                officialMainPath: officialPosterPath
             )
             let strictTextlessPosters = posterCandidates.filter { $0.isTextless && $0.isStrictPortraitAspect }
             return pickHighestQualityCandidate(in: strictTextlessPosters)?.filePath
@@ -2983,12 +4183,24 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 isBackdrop: false,
                 targetAspect: resolvedTargetAspect,
                 allowNearSquareRange: false,
-                minLandscapeAspect: 1.35
+                minLandscapeAspect: 1.35,
+                officialMainPath: officialPosterPath
             )
             let textlessPosters = posterCandidates.filter { $0.isTextless }
             let taggedPosters = posterCandidates.filter { !$0.isTextless }
             if preferAnime {
                 return pickBestAnimeCandidate(in: posterCandidates)?.filePath
+            }
+            let hasVerifiedTextless = textlessPosters.contains { $0.voteCount > 0 || $0.isOfficialMain }
+            if hasVerifiedTextless, let best = pickHighestQualityCandidate(in: textlessPosters) {
+                return best.filePath
+            }
+            // Anti-actor-solo protection: when ALL textless posters have 0 votes (frequently fan-uploaded
+            // single-actor character posters on Asian TV dramas), prefer TMDB's official main poster or
+            // a multi-vote official poster before falling back to unvoted textless uploads.
+            let verifiedOfficialTagged = taggedPosters.filter { $0.isOfficialMain || $0.voteCount >= 3 }
+            if let bestOfficial = pickBestTaggedCandidate(in: verifiedOfficialTagged) {
+                return bestOfficial.filePath
             }
             if let best = pickHighestQualityCandidate(in: textlessPosters) {
                 return best.filePath
@@ -3007,13 +4219,22 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 isBackdrop: false,
                 targetAspect: resolvedTargetAspect,
                 allowNearSquareRange: true,
-                minLandscapeAspect: 1.25
+                minLandscapeAspect: 1.25,
+                officialMainPath: officialPosterPath
             )
             if !posterCandidates.isEmpty {
                 let textlessPosters = posterCandidates.filter { $0.isTextless }
                 let taggedPosters = posterCandidates.filter { !$0.isTextless }
                 if preferAnime {
                     return pickBestAnimeCandidate(in: posterCandidates)?.filePath
+                }
+                let hasVerifiedTextless = textlessPosters.contains { $0.voteCount > 0 || $0.isOfficialMain }
+                if hasVerifiedTextless, let best = pickHighestQualityCandidate(in: textlessPosters) {
+                    return best.filePath
+                }
+                let verifiedOfficialTagged = taggedPosters.filter { $0.isOfficialMain || $0.voteCount >= 3 }
+                if let bestOfficial = pickBestTaggedCandidate(in: verifiedOfficialTagged) {
+                    return bestOfficial.filePath
                 }
                 if let best = pickHighestQualityCandidate(in: textlessPosters) {
                     return best.filePath
@@ -3028,7 +4249,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 isBackdrop: true,
                 targetAspect: resolvedTargetAspect,
                 allowNearSquareRange: true,
-                minLandscapeAspect: 1.25
+                minLandscapeAspect: 1.25,
+                officialMainPath: officialBackdropPath
             )
             let textlessBackdrops = fallbackBackdropCandidates.filter { $0.isTextless }
             let taggedBackdrops = fallbackBackdropCandidates.filter { !$0.isTextless }
@@ -3050,7 +4272,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 isBackdrop: true,
                 targetAspect: resolvedTargetAspect,
                 allowNearSquareRange: false,
-                minLandscapeAspect: minLandscape
+                minLandscapeAspect: minLandscape,
+                officialMainPath: officialBackdropPath
             )
             let textlessBackdrops = backdropCandidates.filter { $0.isTextless }
             let taggedBackdrops = backdropCandidates.filter { !$0.isTextless }
@@ -3127,6 +4350,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         let isTextless: Bool
         let isStrictPortraitAspect: Bool
         let width: Int
+        let voteCount: Int
+        let isOfficialMain: Bool
         let qualityScore: Double
         let index: Int
     }
@@ -3139,6 +4364,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         let genreIds: [Int]
         let matchedTitle: String
         let originalTitle: String
+        let posterPath: String
         let backdropPath: String
     }
 
@@ -3202,9 +4428,16 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         isBackdrop: Bool,
         targetAspect: Double,
         allowNearSquareRange: Bool,
-        minLandscapeAspect: Double
+        minLandscapeAspect: Double,
+        officialMainPath: String? = nil
     ) -> [KeyArtCandidate] {
         let pixelCap: Double = 4_000_000.0
+        let normalizedOfficialMain: String? = {
+            guard let raw = officialMainPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty
+            else { return nil }
+            return raw.hasPrefix("/") ? raw : "/\(raw)"
+        }()
         var seen = Set<String>()
         var out: [KeyArtCandidate] = []
 
@@ -3284,8 +4517,10 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 voteAverage: rawVoteAvg,
                 voteCount: rawVoteCount
             )
+            let isOfficialMain = (normalizedOfficialMain != nil && normalizedPath == normalizedOfficialMain)
+            let officialMainBonus: Double = isOfficialMain ? 18.0 : 0.0
 
-            let qualityScore = resolutionScore + aspectScore + voteScore
+            let qualityScore = resolutionScore + aspectScore + voteScore + officialMainBonus
             out.append(
                 KeyArtCandidate(
                     filePath: normalizedPath,
@@ -3293,6 +4528,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                     isTextless: isTextless,
                     isStrictPortraitAspect: isStrictPortraitAspect,
                     width: width,
+                    voteCount: rawVoteCount,
+                    isOfficialMain: isOfficialMain,
                     qualityScore: qualityScore,
                     index: idx
                 )
@@ -3438,6 +4675,11 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                         ?? (item["name"] as? String)
                         ?? origTitle
                 ).trimmingCharacters(in: .whitespacesAndNewlines)
+                let rawPoster = ((item["poster_path"] as? String) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let normalizedPoster = rawPoster.isEmpty
+                    ? ""
+                    : (rawPoster.hasPrefix("/") ? rawPoster : "/\(rawPoster)")
                 let rawBackdrop = ((item["backdrop_path"] as? String) ?? "")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 let normalizedBackdrop = rawBackdrop.isEmpty
@@ -3451,6 +4693,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                     genreIds: genreIds,
                     matchedTitle: matchedTitle,
                     originalTitle: origTitle,
+                    posterPath: normalizedPoster,
                     backdropPath: normalizedBackdrop
                 )
                 best = (match, totalScore)
@@ -3684,6 +4927,16 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         }
     }
 
+    /// Normalizes a user-configured TMDB reverse-proxy mirror base URL:
+    /// - Auto-prepends `https://` when scheme is omitted (`tmdb.proxy.example` -> `https://tmdb.proxy.example`).
+    /// - Strips accidental trailing `/3` (for `.api`) or `/t/p` / `/t/p/<size>` (for `.image`) so callers never
+    ///   produce doubled `/3/3/` or `/t/p/t/p/` 404 paths.
+    /// - Returns `""` when empty, invalid, or pointing at the official TMDB host itself.
+    public static func normalizeMirrorBaseUrl(_ raw: String, for hostKind: TmdbHostKind) -> String {
+        let officialBase = (hostKind == .api) ? officialApiBaseUrl : officialImageBaseUrl
+        return normalizeMirrorBaseUrl(raw, officialBase: officialBase)
+    }
+
     private static func normalizeMirrorBaseUrl(_ raw: String, officialBase: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
@@ -3691,7 +4944,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         if !candidate.contains("://") {
             candidate = "https://\(candidate)"
         }
-        guard let comps = URLComponents(string: candidate),
+        guard var comps = URLComponents(string: candidate),
               let scheme = comps.scheme?.lowercased(),
               (scheme == "http" || scheme == "https"),
               let host = comps.host,
@@ -3699,12 +4952,52 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         else {
             return ""
         }
-        while candidate.hasSuffix("/") {
-            candidate.removeLast()
+
+        comps.query = nil
+        comps.fragment = nil
+
+        var path = comps.path
+        while path.hasSuffix("/") {
+            path.removeLast()
         }
-        if candidate.lowercased() == officialBase.lowercased() {
+        let isApiOfficial = officialBase.lowercased() == officialApiBaseUrl
+        let isImageOfficial = officialBase.lowercased() == officialImageBaseUrl
+        if isApiOfficial {
+            let lowerPath = path.lowercased()
+            if lowerPath == "/3" {
+                path = ""
+            } else if lowerPath.hasSuffix("/3") {
+                path = String(path.dropLast(2))
+            }
+        } else if isImageOfficial {
+            let lowerPath = path.lowercased()
+            if let tpRange = lowerPath.range(of: "/t/p", options: .backwards) {
+                let tail = lowerPath[tpRange.upperBound...]
+                let isPlainTp = tail.isEmpty
+                let isTpWithSize: Bool = {
+                    guard tail.hasPrefix("/") else { return false }
+                    let seg = tail.dropFirst()
+                    return !seg.isEmpty && !seg.contains("/")
+                }()
+                if isPlainTp || isTpWithSize {
+                    let offset = lowerPath.distance(from: lowerPath.startIndex, to: tpRange.lowerBound)
+                    let prefixEnd = path.index(path.startIndex, offsetBy: offset)
+                    path = String(path[..<prefixEnd])
+                }
+            }
+        }
+        while path.hasSuffix("/") {
+            path.removeLast()
+        }
+        comps.path = path
+
+        guard var normalized = comps.url?.absoluteString else { return "" }
+        while normalized.hasSuffix("/") {
+            normalized.removeLast()
+        }
+        if normalized.lowercased() == officialBase.lowercased() {
             return ""
         }
-        return candidate
+        return normalized
     }
 }

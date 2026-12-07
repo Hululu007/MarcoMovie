@@ -994,8 +994,8 @@ final class V10RealDeviceAndPrivacyDualProfileTests: XCTestCase {
         )
         #endif
 
-        // 2C. ClearLogo cache schema v4 migration (marco.clearlogo.cache_schema_version)
-        XCTAssertEqual(StylizedTitleLogoService.currentCacheSchemaVersion, 4)
+        // 2C. ClearLogo cache schema v5 migration (marco.clearlogo.cache_schema_version)
+        XCTAssertEqual(StylizedTitleLogoService.currentCacheSchemaVersion, 5)
         let primaryCacheDir = tempRoot.appendingPathComponent("MarcoClearLogos", isDirectory: true)
         let legacyCacheDir = tempRoot.appendingPathComponent("MarcoTitleLogos", isDirectory: true)
         try FileManager.default.createDirectory(at: primaryCacheDir, withIntermediateDirectories: true)

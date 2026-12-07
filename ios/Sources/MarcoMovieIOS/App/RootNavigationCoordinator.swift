@@ -1961,21 +1961,7 @@ public final class RootNavigationCoordinator: UIViewController,
         nav.interactivePopGestureRecognizer?.delegate = popDelegate
         nav.interactivePopGestureRecognizer?.isEnabled = true
 
-        let standard = UINavigationBarAppearance()
-        standard.configureWithDefaultBackground()
-        standard.backgroundEffect = UIBlurEffect(style: .systemChromeMaterial)
-        standard.titleTextAttributes = [.foregroundColor: MarcoColors.primaryText]
-        standard.largeTitleTextAttributes = [.foregroundColor: MarcoColors.primaryText]
-        standard.shadowColor = MarcoColors.separator
-
-        let scrollEdge = UINavigationBarAppearance()
-        scrollEdge.configureWithTransparentBackground()
-        scrollEdge.titleTextAttributes = [.foregroundColor: MarcoColors.primaryText]
-        scrollEdge.largeTitleTextAttributes = [.foregroundColor: MarcoColors.primaryText]
-
-        nav.navigationBar.standardAppearance = standard
-        nav.navigationBar.compactAppearance = standard
-        nav.navigationBar.scrollEdgeAppearance = scrollEdge
+        MarcoNavigationBarAppearance.apply(to: nav.navigationBar)
         return nav
     }
 
@@ -2020,5 +2006,50 @@ public final class RootNavigationCoordinator: UIViewController,
             return selected
         }
         return sectionNavControllers[activeSection] ?? sectionNavControllers[.home]
+    }
+}
+
+// MARK: - Unified Navigation Bar Appearance (iOS 26 Liquid Glass & Legacy iOS 14–18)
+
+public enum MarcoNavigationBarAppearance {
+    /// Configures `UINavigationBar` consistently across regular iPhone, iPhone Duo (folded & unfolded), and iPad:
+    /// - iOS 26+: Adopts Apple's native Liquid Glass + edge-to-edge `scrollEdgeEffect` via clean
+    ///   `configureWithDefaultBackground()` with NO legacy `UIBlurEffect(style: .systemChromeMaterial)`
+    ///   or `shadowColor` override (per Apple TN3106). This eliminates the uncovered ~12pt top gap
+    ///   above `navigationBar.frame.minY` when scrolling Settings and pushed pages on iPhone Duo / iOS 26.
+    /// - iOS 14–18: Keeps `.systemChromeMaterial` standard chrome + transparent scroll-edge bar.
+    public static func apply(to navigationBar: UINavigationBar) {
+        navigationBar.tintColor = MarcoColors.accentTint
+        navigationBar.isTranslucent = true
+
+        if #available(iOS 26.0, *) {
+            let liquidGlass = UINavigationBarAppearance()
+            liquidGlass.configureWithDefaultBackground()
+            liquidGlass.titleTextAttributes = [.foregroundColor: MarcoColors.primaryText]
+            liquidGlass.largeTitleTextAttributes = [.foregroundColor: MarcoColors.primaryText]
+            navigationBar.standardAppearance = liquidGlass
+            navigationBar.compactAppearance = liquidGlass
+            navigationBar.scrollEdgeAppearance = nil
+            navigationBar.compactScrollEdgeAppearance = nil
+        } else {
+            let standard = UINavigationBarAppearance()
+            standard.configureWithDefaultBackground()
+            standard.backgroundEffect = UIBlurEffect(style: .systemChromeMaterial)
+            standard.titleTextAttributes = [.foregroundColor: MarcoColors.primaryText]
+            standard.largeTitleTextAttributes = [.foregroundColor: MarcoColors.primaryText]
+            standard.shadowColor = MarcoColors.separator
+
+            let scrollEdge = UINavigationBarAppearance()
+            scrollEdge.configureWithTransparentBackground()
+            scrollEdge.titleTextAttributes = [.foregroundColor: MarcoColors.primaryText]
+            scrollEdge.largeTitleTextAttributes = [.foregroundColor: MarcoColors.primaryText]
+
+            navigationBar.standardAppearance = standard
+            navigationBar.compactAppearance = standard
+            navigationBar.scrollEdgeAppearance = scrollEdge
+            if #available(iOS 15.0, *) {
+                navigationBar.compactScrollEdgeAppearance = scrollEdge
+            }
+        }
     }
 }

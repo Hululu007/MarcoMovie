@@ -30,7 +30,7 @@ public struct ParsedEpisodeBadges: Equatable, Hashable, Sendable {
     }
 }
 
-/// Public metadata search candidate returned by Douban Rexxar, Bangumi, and Bilibili PGC.
+/// Public metadata search candidate returned by TMDB, Douban Rexxar, Bangumi, and Bilibili PGC.
 public struct SeriesMetadataCandidate: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var id: String { "\(source):\(subjectId)" }
     public let source: String
@@ -43,6 +43,9 @@ public struct SeriesMetadataCandidate: Codable, Equatable, Hashable, Identifiabl
     public let mediaBadge: String
     public let posterUrl: String
     public let backdropUrl: String
+    public let logoUrl: String
+    public let originalTitle: String
+    public let tmdbId: Int?
     public let synopsis: String
     public let rating: Double?
     public let episodeCount: Int?
@@ -58,6 +61,9 @@ public struct SeriesMetadataCandidate: Codable, Equatable, Hashable, Identifiabl
         mediaBadge: String = "",
         posterUrl: String = "",
         backdropUrl: String = "",
+        logoUrl: String = "",
+        originalTitle: String = "",
+        tmdbId: Int? = nil,
         synopsis: String = "",
         rating: Double? = nil,
         episodeCount: Int? = nil
@@ -72,6 +78,9 @@ public struct SeriesMetadataCandidate: Codable, Equatable, Hashable, Identifiabl
         self.mediaBadge = mediaBadge
         self.posterUrl = posterUrl
         self.backdropUrl = backdropUrl
+        self.logoUrl = logoUrl
+        self.originalTitle = originalTitle
+        self.tmdbId = tmdbId
         self.synopsis = synopsis
         self.rating = rating
         self.episodeCount = episodeCount
@@ -627,11 +636,12 @@ public enum EpisodeScraperService {
         }
     }
 
-    // MARK: - Live Series Candidate Search & Hydration (Douban Rexxar + Bangumi + Bilibili PGC)
+    // MARK: - Live Series Candidate Search & Hydration (TMDB + Douban Rexxar + Bangumi + Bilibili PGC)
 
     public static func fetchSeriesCandidates(
         title: String,
         year: String = "",
+        tmdbApiKey: String = "",
         session: URLSession? = nil
     ) async -> [SeriesMetadataCandidate] {
         let cleaned = cleanSeriesTitle(title)
@@ -639,11 +649,17 @@ public enum EpisodeScraperService {
         let activeSession = session ?? sharedDefaultSession
         let trimmedYear = year.trimmingCharacters(in: .whitespacesAndNewlines)
 
+        async let tmdb = fetchTmdbSeriesCandidates(
+            query: cleaned,
+            year: trimmedYear,
+            tmdbApiKey: tmdbApiKey,
+            session: activeSession
+        )
         async let douban = fetchDoubanCandidates(query: cleaned, session: activeSession)
         async let bilibili = fetchBilibiliCandidates(query: cleaned, session: activeSession)
         async let bangumi = fetchBangumiCandidates(query: cleaned, session: activeSession)
 
-        let combined = await douban + bilibili + bangumi
+        let combined = await tmdb + douban + bilibili + bangumi
         guard !trimmedYear.isEmpty else { return combined }
         return combined.sorted { lhs, rhs in
             let lhsMatch = lhs.year == trimmedYear ? 1 : 0
@@ -653,21 +669,89 @@ public enum EpisodeScraperService {
         }
     }
 
-    /// Hydrates a selected metadata subject with official Douban Rexxar detail
-    /// (synopsis, rating, high-res cover, episode count) and 16:9 wide still backdrop (`photos?type=S`).
+    private static func fetchTmdbSeriesCandidates(
+        query: String,
+        year: String,
+        tmdbApiKey: String,
+        session: URLSession
+    ) async -> [SeriesMetadataCandidate] {
+        let matches = await TmdbNetworkCoordinator.shared.searchMultiCandidates(
+            query: query,
+            year: year.isEmpty ? nil : year,
+            apiKey: tmdbApiKey,
+            session: session,
+            limit: 6,
+            overrideTimeoutSeconds: 5.5
+        )
+        return matches.map { item in
+            let isTv = item.mediaType == "tv"
+            let isAnime = item.genreIds.contains(16)
+            let badge = isAnime ? "动漫" : (isTv ? "剧集" : "电影")
+            let subParts: [String] = [
+                item.originalTitle.isEmpty || item.originalTitle == item.title ? nil : item.originalTitle,
+                item.year.isEmpty ? nil : item.year,
+                item.originCountries.first,
+            ].compactMap { $0 }
+            return SeriesMetadataCandidate(
+                source: "tmdb",
+                subjectId: "\(item.mediaType):\(item.id)",
+                title: item.title,
+                subtitle: subParts.joined(separator: " / "),
+                year: item.year,
+                isTv: isTv,
+                isMotionComic: isMotionComic(title: item.title, context: item.overview),
+                mediaBadge: badge,
+                posterUrl: item.posterUrl,
+                backdropUrl: item.backdropUrl,
+                logoUrl: "",
+                originalTitle: item.originalTitle,
+                tmdbId: item.id,
+                synopsis: item.overview,
+                rating: item.voteAverage > 0 ? item.voteAverage : nil,
+                episodeCount: nil
+            )
+        }
+    }
+
+    /// Hydrates a selected metadata subject with official Douban Rexxar or TMDB detail
+    /// (synopsis, rating, high-res official cover, 16:9 backdrop, original title, and ClearLogo).
     public static func hydrateCandidate(
         provider: String,
         subjectId: String,
         kind: String,
+        tmdbApiKey: String = "",
         session: URLSession? = nil
     ) async -> SeriesMetadataCandidate? {
         let cleanProvider = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let cleanId = subjectId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard cleanProvider == "douban", !cleanId.isEmpty else { return nil }
+        guard !cleanId.isEmpty else { return nil }
         let normalizedKind = kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "movie"
             ? "movie"
             : "tv"
         let activeSession = session ?? sharedDefaultSession
+
+        if cleanProvider == "tmdb" {
+            let parsedParts = cleanId.split(separator: ":")
+            let effectiveKind: String = (parsedParts.count == 2 && (parsedParts[0] == "movie" || parsedParts[0] == "tv"))
+                ? String(parsedParts[0])
+                : normalizedKind
+            let numericIdStr = parsedParts.last.map(String.init) ?? cleanId
+            guard let tmdbId = Int(numericIdStr), tmdbId > 0 else { return nil }
+            return await hydrateTmdbCandidateById(
+                tmdbId: tmdbId,
+                mediaType: effectiveKind,
+                fallbackTitle: "",
+                fallbackOriginalTitle: "",
+                fallbackYear: "",
+                fallbackPosterUrl: "",
+                fallbackBackdropUrl: "",
+                fallbackMediaBadge: effectiveKind == "tv" ? "剧集" : "电影",
+                tmdbApiKey: tmdbApiKey,
+                session: activeSession
+            )
+        }
+
+        guard cleanProvider == "douban" else { return nil }
         let bidCookie = "bid=\(randomBid())"
 
         async let detailTask = fetchDoubanSubjectDetail(
@@ -708,44 +792,364 @@ public enum EpisodeScraperService {
             mediaBadge: detail.mediaBadge,
             posterUrl: detail.posterUrl,
             backdropUrl: (backdrop != nil && !backdrop!.isEmpty) ? backdrop! : detail.backdropUrl,
+            logoUrl: detail.logoUrl,
+            originalTitle: detail.originalTitle,
+            tmdbId: detail.tmdbId,
             synopsis: detail.synopsis,
             rating: detail.rating,
             episodeCount: detail.episodeCount
         )
     }
 
-    /// Enriches an existing `SeriesMetadataCandidate` with Douban Rexxar detail & wide still backdrop.
+    /// Enriches ANY `SeriesMetadataCandidate` (`tmdb`, `douban`, `bilibili`, `bangumi`) with official HD poster,
+    /// UHD landscape backdrop, `originalTitle`, and Simplified-Chinese-first transparent ClearLogo (`logoUrl`)
+    /// by combining provider detail, TMDB cross-hydration, and domestic official ClearLogo discovery.
     public static func hydrateCandidate(
         _ candidate: SeriesMetadataCandidate,
+        tmdbApiKey: String = "",
         session: URLSession? = nil
     ) async -> SeriesMetadataCandidate {
-        guard candidate.source.lowercased() == "douban",
-              !candidate.subjectId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else {
+        let activeSession = session ?? sharedDefaultSession
+        let sourceLower = candidate.source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let effectiveTmdbKey = tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // 1. Direct TMDB candidate hydration (exact TMDB ID -> detail + /images + ClearLogo rescue)
+        if sourceLower == "tmdb" {
+            let parsedParts = candidate.subjectId.split(separator: ":")
+            let mediaType: String = (parsedParts.count == 2 && (parsedParts[0] == "movie" || parsedParts[0] == "tv"))
+                ? String(parsedParts[0])
+                : (candidate.isTv ? "tv" : "movie")
+            let numericId = candidate.tmdbId ?? Int(parsedParts.last.map(String.init) ?? candidate.subjectId)
+            if let tmdbId = numericId, tmdbId > 0,
+               let hydrated = await hydrateTmdbCandidateById(
+                   tmdbId: tmdbId,
+                   mediaType: mediaType,
+                   fallbackTitle: candidate.title,
+                   fallbackOriginalTitle: candidate.originalTitle,
+                   fallbackYear: candidate.year,
+                   fallbackPosterUrl: candidate.posterUrl,
+                   fallbackBackdropUrl: candidate.backdropUrl,
+                   fallbackMediaBadge: candidate.mediaBadge,
+                   tmdbApiKey: effectiveTmdbKey,
+                   session: activeSession
+               )
+            {
+                return SeriesMetadataCandidate(
+                    source: candidate.source,
+                    subjectId: candidate.subjectId,
+                    title: !hydrated.title.isEmpty ? hydrated.title : candidate.title,
+                    subtitle: !candidate.subtitle.isEmpty ? candidate.subtitle : hydrated.subtitle,
+                    year: !hydrated.year.isEmpty ? hydrated.year : candidate.year,
+                    isTv: candidate.isTv,
+                    isMotionComic: candidate.isMotionComic || hydrated.isMotionComic,
+                    mediaBadge: !candidate.mediaBadge.isEmpty ? candidate.mediaBadge : hydrated.mediaBadge,
+                    posterUrl: !hydrated.posterUrl.isEmpty ? hydrated.posterUrl : candidate.posterUrl,
+                    backdropUrl: !hydrated.backdropUrl.isEmpty ? hydrated.backdropUrl : candidate.backdropUrl,
+                    logoUrl: !hydrated.logoUrl.isEmpty ? hydrated.logoUrl : candidate.logoUrl,
+                    originalTitle: !hydrated.originalTitle.isEmpty ? hydrated.originalTitle : candidate.originalTitle,
+                    tmdbId: hydrated.tmdbId ?? candidate.tmdbId,
+                    synopsis: !hydrated.synopsis.isEmpty ? hydrated.synopsis : candidate.synopsis,
+                    rating: hydrated.rating ?? candidate.rating,
+                    episodeCount: hydrated.episodeCount ?? candidate.episodeCount
+                )
+            }
             return candidate
         }
-        guard let hydrated = await hydrateCandidate(
-            provider: candidate.source,
-            subjectId: candidate.subjectId,
-            kind: candidate.isTv ? "tv" : "movie",
-            session: session
-        ) else {
-            return candidate
+
+        // 2. Douban / Bilibili / Bangumi base hydration + concurrent TMDB cross-hydration for official HD artwork & ClearLogo
+        var base = candidate
+        if sourceLower == "douban",
+           !candidate.subjectId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let hydratedDouban = await hydrateCandidate(
+               provider: candidate.source,
+               subjectId: candidate.subjectId,
+               kind: candidate.isTv ? "tv" : "movie",
+               tmdbApiKey: effectiveTmdbKey,
+               session: activeSession
+           )
+        {
+            base = SeriesMetadataCandidate(
+                source: candidate.source,
+                subjectId: candidate.subjectId,
+                title: !hydratedDouban.title.isEmpty ? hydratedDouban.title : candidate.title,
+                subtitle: !hydratedDouban.subtitle.isEmpty ? hydratedDouban.subtitle : candidate.subtitle,
+                year: !hydratedDouban.year.isEmpty ? hydratedDouban.year : candidate.year,
+                isTv: candidate.isTv,
+                isMotionComic: candidate.isMotionComic || hydratedDouban.isMotionComic,
+                mediaBadge: !candidate.mediaBadge.isEmpty ? candidate.mediaBadge : hydratedDouban.mediaBadge,
+                posterUrl: !hydratedDouban.posterUrl.isEmpty ? hydratedDouban.posterUrl : candidate.posterUrl,
+                backdropUrl: !hydratedDouban.backdropUrl.isEmpty ? hydratedDouban.backdropUrl : candidate.backdropUrl,
+                logoUrl: !hydratedDouban.logoUrl.isEmpty ? hydratedDouban.logoUrl : candidate.logoUrl,
+                originalTitle: !hydratedDouban.originalTitle.isEmpty ? hydratedDouban.originalTitle : candidate.originalTitle,
+                tmdbId: hydratedDouban.tmdbId ?? candidate.tmdbId,
+                synopsis: !hydratedDouban.synopsis.isEmpty ? hydratedDouban.synopsis : candidate.synopsis,
+                rating: hydratedDouban.rating ?? candidate.rating,
+                episodeCount: hydratedDouban.episodeCount ?? candidate.episodeCount
+            )
         }
+
+        let coordinator = TmdbNetworkCoordinator.shared
+        let preferAnime = base.mediaBadge.contains("动漫") || base.mediaBadge.contains("动画")
+        var resolvedPosterUrl = base.posterUrl
+        var resolvedBackdropUrl = base.backdropUrl
+        var resolvedLogoUrl = base.logoUrl
+        var resolvedOriginalTitle = base.originalTitle
+        var resolvedTmdbId = base.tmdbId
+
+        var tmdbImagesRoot: [String: Any]? = await coordinator.fetchSharedImagesJson(
+            title: base.title,
+            year: base.year.isEmpty ? nil : base.year,
+            apiKey: effectiveTmdbKey,
+            session: activeSession,
+            overrideTimeoutSeconds: 4.5,
+            preferAnime: preferAnime
+        )
+        if tmdbImagesRoot == nil, !base.originalTitle.isEmpty,
+           base.originalTitle.caseInsensitiveCompare(base.title) != .orderedSame
+        {
+            tmdbImagesRoot = await coordinator.fetchSharedImagesJson(
+                title: base.originalTitle,
+                year: base.year.isEmpty ? nil : base.year,
+                apiKey: effectiveTmdbKey,
+                session: activeSession,
+                overrideTimeoutSeconds: 4.0,
+                preferAnime: preferAnime
+            )
+        }
+
+        if let root = tmdbImagesRoot {
+            if resolvedTmdbId == nil, let tid = (root["id"] as? NSNumber)?.intValue, tid > 0 {
+                resolvedTmdbId = tid
+            }
+            if resolvedOriginalTitle.isEmpty,
+               let tmdbOrig = (root["_marco_original_title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !tmdbOrig.isEmpty
+            {
+                resolvedOriginalTitle = tmdbOrig
+            }
+            if let posterPath = TmdbNetworkCoordinator.selectBestTextlessKeyArtPath(
+                fromImagesJson: root,
+                preferPortrait: true,
+                preferAnime: preferAnime
+            ) {
+                let normalized = coordinator.normalizeTmdbImageUrl(
+                    "https://image.tmdb.org/t/p/w1280\(posterPath.hasPrefix("/") ? posterPath : "/\(posterPath)")",
+                    preferredSize: .hero
+                )
+                if !normalized.isEmpty {
+                    resolvedPosterUrl = normalized
+                }
+            }
+            if let backdropPath = TmdbNetworkCoordinator.selectBestTextlessKeyArtPath(
+                fromImagesJson: root,
+                preferPortrait: false,
+                preferAnime: preferAnime
+            ) {
+                let normalized = coordinator.normalizeTmdbImageUrl(
+                    "https://image.tmdb.org/t/p/original\(backdropPath.hasPrefix("/") ? backdropPath : "/\(backdropPath)")",
+                    preferredSize: .heroOriginal
+                )
+                if !normalized.isEmpty {
+                    resolvedBackdropUrl = normalized
+                }
+            }
+            if resolvedLogoUrl.isEmpty,
+               let bestLogo = StylizedTitleLogoService.selectBestTmdbLogoUrl(
+                   fromImagesJson: root,
+                   title: base.title,
+                   area: base.subtitle,
+                   tag: base.mediaBadge,
+                   isAnime: preferAnime
+               )
+            {
+                resolvedLogoUrl = bestLogo
+            }
+        }
+
+        // 3. Universal ClearLogo rescue (covers Mainland C-dramas like "疾风劲草" without TMDB logos via
+        //    Bilibili PGC / Tencent Video / iQIYI / Youku / validated Bing transparent wordmark discovery).
+        if resolvedLogoUrl.isEmpty && !Task.isCancelled {
+            let probeVideo = CmsVideo(
+                id: "manual_scrape_\(base.source)_\(base.subjectId)",
+                title: base.title,
+                year: base.year,
+                area: base.subtitle,
+                tag: base.mediaBadge
+            )
+            let probeOverride = SeriesScrapeOverride(
+                matchedTitle: base.title,
+                matchedYear: base.year,
+                originalTitle: resolvedOriginalTitle,
+                mediaBadge: base.mediaBadge
+            )
+            if let rescued = await StylizedTitleLogoService.shared.resolveLogo(
+                for: probeVideo,
+                override: probeOverride,
+                tmdbApiKey: effectiveTmdbKey,
+                isPrivate: false,
+                session: activeSession,
+                ignoreMissCache: true,
+                bypassCache: true
+            ), !rescued.sourceUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                resolvedLogoUrl = rescued.sourceUrl
+            }
+        }
+
         return SeriesMetadataCandidate(
-            source: candidate.source,
-            subjectId: candidate.subjectId,
-            title: !hydrated.title.isEmpty ? hydrated.title : candidate.title,
-            subtitle: !hydrated.subtitle.isEmpty ? hydrated.subtitle : candidate.subtitle,
-            year: !hydrated.year.isEmpty ? hydrated.year : candidate.year,
-            isTv: candidate.isTv,
-            isMotionComic: candidate.isMotionComic || hydrated.isMotionComic,
-            mediaBadge: !candidate.mediaBadge.isEmpty ? candidate.mediaBadge : hydrated.mediaBadge,
-            posterUrl: !hydrated.posterUrl.isEmpty ? hydrated.posterUrl : candidate.posterUrl,
-            backdropUrl: !hydrated.backdropUrl.isEmpty ? hydrated.backdropUrl : candidate.backdropUrl,
-            synopsis: !hydrated.synopsis.isEmpty ? hydrated.synopsis : candidate.synopsis,
-            rating: hydrated.rating ?? candidate.rating,
-            episodeCount: hydrated.episodeCount ?? candidate.episodeCount
+            source: base.source,
+            subjectId: base.subjectId,
+            title: base.title,
+            subtitle: base.subtitle,
+            year: base.year,
+            isTv: base.isTv,
+            isMotionComic: base.isMotionComic,
+            mediaBadge: base.mediaBadge,
+            posterUrl: resolvedPosterUrl,
+            backdropUrl: resolvedBackdropUrl,
+            logoUrl: resolvedLogoUrl,
+            originalTitle: resolvedOriginalTitle,
+            tmdbId: resolvedTmdbId,
+            synopsis: base.synopsis,
+            rating: base.rating,
+            episodeCount: base.episodeCount
+        )
+    }
+
+    private static func hydrateTmdbCandidateById(
+        tmdbId: Int,
+        mediaType: String,
+        fallbackTitle: String,
+        fallbackOriginalTitle: String,
+        fallbackYear: String,
+        fallbackPosterUrl: String,
+        fallbackBackdropUrl: String,
+        fallbackMediaBadge: String,
+        tmdbApiKey: String,
+        session: URLSession
+    ) async -> SeriesMetadataCandidate? {
+        let coordinator = TmdbNetworkCoordinator.shared
+        async let detailTask = coordinator.fetchDetailSummaryByTmdbId(
+            mediaType: mediaType,
+            tmdbId: tmdbId,
+            apiKey: tmdbApiKey,
+            session: session,
+            overrideTimeoutSeconds: 4.5
+        )
+        async let imagesTask = coordinator.fetchImagesJsonByTmdbId(
+            mediaType: mediaType,
+            tmdbId: tmdbId,
+            apiKey: tmdbApiKey,
+            session: session,
+            overrideTimeoutSeconds: 5.0
+        )
+
+        let (detail, imagesRootRaw) = await (detailTask, imagesTask)
+        let title = (detail?.title.isEmpty == false ? detail!.title : fallbackTitle)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let originalTitle = (detail?.originalTitle.isEmpty == false ? detail!.originalTitle : fallbackOriginalTitle)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let year = (detail?.year.isEmpty == false ? detail!.year : fallbackYear)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let preferAnime = fallbackMediaBadge.contains("动漫") || fallbackMediaBadge.contains("动画")
+
+        var imagesRoot = imagesRootRaw ?? [:]
+        if let d = detail {
+            if !d.originalLanguage.isEmpty {
+                imagesRoot["_marco_original_language"] = d.originalLanguage
+            }
+            if !d.originCountries.isEmpty {
+                imagesRoot["_marco_origin_country"] = d.originCountries
+            }
+            if let posterPath = URL(string: d.posterUrl)?.lastPathComponent, !posterPath.isEmpty {
+                imagesRoot["_marco_official_poster_path"] = "/\(posterPath)"
+            }
+            if let backdropPath = URL(string: d.backdropUrl)?.lastPathComponent, !backdropPath.isEmpty {
+                imagesRoot["_marco_official_backdrop_path"] = "/\(backdropPath)"
+            }
+        }
+
+        var posterUrl = (detail?.posterUrl.isEmpty == false ? detail!.posterUrl : fallbackPosterUrl)
+        if let posterPath = TmdbNetworkCoordinator.selectBestTextlessKeyArtPath(
+            fromImagesJson: imagesRoot,
+            preferPortrait: true,
+            preferAnime: preferAnime
+        ) {
+            let normalized = coordinator.normalizeTmdbImageUrl(
+                "https://image.tmdb.org/t/p/w1280\(posterPath.hasPrefix("/") ? posterPath : "/\(posterPath)")",
+                preferredSize: .hero
+            )
+            if !normalized.isEmpty {
+                posterUrl = normalized
+            }
+        }
+
+        var backdropUrl = (detail?.backdropUrl.isEmpty == false ? detail!.backdropUrl : fallbackBackdropUrl)
+        if let backdropPath = TmdbNetworkCoordinator.selectBestTextlessKeyArtPath(
+            fromImagesJson: imagesRoot,
+            preferPortrait: false,
+            preferAnime: preferAnime
+        ) {
+            let normalized = coordinator.normalizeTmdbImageUrl(
+                "https://image.tmdb.org/t/p/original\(backdropPath.hasPrefix("/") ? backdropPath : "/\(backdropPath)")",
+                preferredSize: .heroOriginal
+            )
+            if !normalized.isEmpty {
+                backdropUrl = normalized
+            }
+        }
+
+        var logoUrl = StylizedTitleLogoService.selectBestTmdbLogoUrl(
+            fromImagesJson: imagesRoot,
+            title: title,
+            area: detail?.originCountries.joined(separator: " ") ?? "",
+            tag: fallbackMediaBadge,
+            isAnime: preferAnime
+        ) ?? ""
+
+        if logoUrl.isEmpty && !title.isEmpty && !Task.isCancelled {
+            let probeVideo = CmsVideo(
+                id: "manual_scrape_tmdb_\(tmdbId)",
+                title: title,
+                year: year,
+                area: detail?.originCountries.joined(separator: " ") ?? "",
+                tag: fallbackMediaBadge
+            )
+            let probeOverride = SeriesScrapeOverride(
+                matchedTitle: title,
+                matchedYear: year,
+                originalTitle: originalTitle,
+                mediaBadge: fallbackMediaBadge
+            )
+            if let rescued = await StylizedTitleLogoService.shared.resolveLogo(
+                for: probeVideo,
+                override: probeOverride,
+                tmdbApiKey: tmdbApiKey,
+                isPrivate: false,
+                session: session,
+                ignoreMissCache: true,
+                bypassCache: true
+            ), !rescued.sourceUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                logoUrl = rescued.sourceUrl
+            }
+        }
+
+        return SeriesMetadataCandidate(
+            source: "tmdb",
+            subjectId: "\(mediaType):\(tmdbId)",
+            title: title,
+            subtitle: originalTitle.isEmpty || originalTitle == title ? year : "\(originalTitle) / \(year)",
+            year: year,
+            isTv: mediaType == "tv",
+            isMotionComic: isMotionComic(title: title, context: detail?.overview ?? ""),
+            mediaBadge: fallbackMediaBadge.isEmpty ? (mediaType == "tv" ? "剧集" : "电影") : fallbackMediaBadge,
+            posterUrl: posterUrl,
+            backdropUrl: backdropUrl,
+            logoUrl: logoUrl,
+            originalTitle: originalTitle,
+            tmdbId: tmdbId,
+            synopsis: detail?.overview ?? "",
+            rating: (detail?.voteAverage ?? 0) > 0 ? detail?.voteAverage : nil,
+            episodeCount: (detail?.episodeCount ?? 0) > 0 ? detail?.episodeCount : nil
         )
     }
 
@@ -1330,6 +1734,7 @@ public enum EpisodeScraperService {
             return nil
         }
         let title = stringVal(decoded["title"])
+        let originalTitle = stringVal(decoded["original_title"])
         let intro = stringVal(decoded["intro"])
         let year = stringVal(decoded["year"])
         let cardSub = stringVal(decoded["card_subtitle"])
@@ -1366,6 +1771,8 @@ public enum EpisodeScraperService {
             mediaBadge: badge,
             posterUrl: SeriesScraperService.upgradeCoverUrl(rawCover),
             backdropUrl: "",
+            logoUrl: "",
+            originalTitle: originalTitle,
             synopsis: intro,
             rating: ratingVal,
             episodeCount: epCount
@@ -2090,19 +2497,71 @@ public enum EpisodeScraperService {
 
     private static func fetchDoubanCandidates(query: String, session: URLSession) async -> [SeriesMetadataCandidate] {
         let q = encodeQueryParam(query)
-        guard let url = URL(string: "https://m.douban.com/rexxar/api/v2/search/weixin?q=\(q)&count=12") else {
+        let bidCookie = "bid=\(randomBid())"
+        if let url = URL(string: "https://m.douban.com/rexxar/api/v2/search/weixin?q=\(q)&count=12") {
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+            req.httpMethod = "GET"
+            req.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
+            req.setValue("https://m.douban.com/", forHTTPHeaderField: "Referer")
+            req.setValue(bidCookie, forHTTPHeaderField: "Cookie")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            if let (data, resp) = try? await session.marcoData(for: req),
+               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode)
+            {
+                let parsed = parseDoubanCandidates(data: data)
+                if !parsed.isEmpty {
+                    return parsed
+                }
+            }
+        }
+
+        // Fallback: movie.douban.com/j/subject_suggest?q= (resilient when Rexxar weixin search is throttled)
+        guard let suggestUrl = URL(string: "https://movie.douban.com/j/subject_suggest?q=\(q)") else {
             return []
         }
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
-        req.httpMethod = "GET"
-        req.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
-        req.setValue("https://m.douban.com/", forHTTPHeaderField: "Referer")
-        req.setValue("bid=\(randomBid())", forHTTPHeaderField: "Cookie")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        guard let (data, resp) = try? await session.marcoData(for: req),
-              let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode)
-        else { return [] }
-        return parseDoubanCandidates(data: data)
+        var suggestReq = URLRequest(url: suggestUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        suggestReq.httpMethod = "GET"
+        suggestReq.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        suggestReq.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+        suggestReq.setValue(bidCookie, forHTTPHeaderField: "Cookie")
+        suggestReq.setValue("application/json", forHTTPHeaderField: "Accept")
+        guard let (data, resp) = try? await session.marcoData(for: suggestReq),
+              let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
+        else {
+            return []
+        }
+        var out: [SeriesMetadataCandidate] = []
+        var seen = Set<String>()
+        for item in arr.prefix(10) {
+            let sid = stringVal(item["id"])
+            let title = stringVal(item["title"])
+            let type = stringVal(item["type"]).lowercased()
+            guard !sid.isEmpty, !title.isEmpty, seen.insert(sid).inserted else { continue }
+            guard type.isEmpty || type == "movie" || type == "tv" else { continue }
+            let subTitle = stringVal(item["sub_title"])
+            let year = stringVal(item["year"])
+            let episode = stringVal(item["episode"])
+            let isTv = (type == "tv") || !episode.isEmpty
+            let rawImg = stringVal(item["img"])
+            let isMc = isMotionComic(title: title, context: subTitle)
+            let badge = isMc ? "动态漫画" : (isTv ? "剧集" : "电影")
+            out.append(
+                SeriesMetadataCandidate(
+                    source: "douban",
+                    subjectId: sid,
+                    title: title,
+                    subtitle: [subTitle, year].filter { !$0.isEmpty }.joined(separator: " / "),
+                    year: year,
+                    isTv: isTv,
+                    isMotionComic: isMc,
+                    mediaBadge: badge,
+                    posterUrl: SeriesScraperService.upgradeCoverUrl(rawImg),
+                    originalTitle: subTitle
+                )
+            )
+        }
+        return out
     }
 
     private static func fetchDoubanSubjectDetail(
@@ -2132,19 +2591,30 @@ public enum EpisodeScraperService {
         bidCookie: String,
         session: URLSession
     ) async -> String? {
-        guard let url = URL(string: "https://m.douban.com/rexxar/api/v2/\(kind)/\(encodePathSegment(subjectId))/photos?type=S&start=0&count=8") else {
-            return nil
+        // Strictly prefer official wallpapers (`type=W`) before generic scene stills (`type=S`)
+        // to avoid random single-actor close-up frames becoming the Hero backdrop.
+        for photoType in ["W", "S"] {
+            guard let url = URL(
+                string: "https://m.douban.com/rexxar/api/v2/\(kind)/\(encodePathSegment(subjectId))/photos?type=\(photoType)&start=0&count=8"
+            ) else {
+                continue
+            }
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+            req.httpMethod = "GET"
+            req.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
+            req.setValue("https://m.douban.com/movie/subject/\(subjectId)/", forHTTPHeaderField: "Referer")
+            req.setValue(bidCookie, forHTTPHeaderField: "Cookie")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            guard let (data, resp) = try? await session.marcoData(for: req),
+                  let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode)
+            else {
+                continue
+            }
+            if let backdrop = parseDoubanStillBackdrop(data: data), !backdrop.isEmpty {
+                return backdrop
+            }
         }
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
-        req.httpMethod = "GET"
-        req.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
-        req.setValue("https://m.douban.com/movie/subject/\(subjectId)/", forHTTPHeaderField: "Referer")
-        req.setValue(bidCookie, forHTTPHeaderField: "Cookie")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        guard let (data, resp) = try? await session.marcoData(for: req),
-              let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode)
-        else { return nil }
-        return parseDoubanStillBackdrop(data: data)
+        return nil
     }
 
     private static func fetchBangumiCandidates(query: String, session: URLSession) async -> [SeriesMetadataCandidate] {

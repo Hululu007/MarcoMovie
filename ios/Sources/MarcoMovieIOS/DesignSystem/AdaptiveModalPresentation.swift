@@ -220,6 +220,7 @@ public enum MarcoModalPresenter {
         let target: UIViewController
         if options.wrapInNavigationController && !(viewController is UINavigationController) {
             let nav = UINavigationController(rootViewController: viewController)
+            MarcoNavigationBarAppearance.apply(to: nav.navigationBar)
             target = nav
         } else {
             target = viewController

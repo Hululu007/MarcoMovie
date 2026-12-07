@@ -119,6 +119,7 @@ private final class SeriesCandidateCell: UITableViewCell {
 
         let sourceTitle: String
         switch candidate.source.lowercased() {
+        case "tmdb": sourceTitle = "TMDB"
         case "douban": sourceTitle = "豆瓣"
         case "bangumi": sourceTitle = "Bangumi"
         case "bilibili": sourceTitle = "B站 PGC"
@@ -608,13 +609,18 @@ public final class SeriesScrapeSheetViewController: UIViewController, UISearchBa
 
         searchTask?.cancel()
         workSpinner.startAnimating()
-        workStatusLabel.text = "正在检索豆瓣 / Bangumi / B站公开条目…"
+        workStatusLabel.text = "正在检索 TMDB / 豆瓣 / Bangumi / B站公开条目…"
 
         let targetYear = video.year
+        let tmdbApiKey = store.storage.tmdbApiKey()
         let wantMotionComic = SeriesScraperService.isMotionComicText(video.title, extraContext: "\(video.tag) \(video.remarks)")
 
         searchTask = Task { [weak self] in
-            let found = await EpisodeScraperService.fetchSeriesCandidates(title: query, year: targetYear)
+            let found = await EpisodeScraperService.fetchSeriesCandidates(
+                title: query,
+                year: targetYear,
+                tmdbApiKey: tmdbApiKey
+            )
             guard !Task.isCancelled else { return }
             let normQuery = SeriesScraperService.normalizeWorkCoreTitle(query)
             let scored: [(SeriesMetadataCandidate, Int)] = found.map { cand in
@@ -643,7 +649,7 @@ public final class SeriesScrapeSheetViewController: UIViewController, UISearchBa
                 if scored.isEmpty {
                     self.workStatusLabel.text = "未找到匹配作品，可精简关键词后重新搜索。"
                 } else {
-                    self.workStatusLabel.text = "找到 \(scored.count) 个候选作品，轻点绑定即可更新海报、评分与分集简介。"
+                    self.workStatusLabel.text = "找到 \(scored.count) 个候选作品，轻点绑定即可更新海报、艺术字、评分与分集简介。"
                 }
                 self.candidatesTableView.reloadData()
             }
@@ -654,11 +660,15 @@ public final class SeriesScrapeSheetViewController: UIViewController, UISearchBa
         guard !isHydratingCandidate else { return }
         isHydratingCandidate = true
         workSpinner.startAnimating()
-        workStatusLabel.text = "正在拉取《\(candidate.title)》完整详情与宽屏剧照…"
+        workStatusLabel.text = "正在拉取《\(candidate.title)》高清海报与官方艺术字…"
+        let tmdbApiKey = store.storage.tmdbApiKey()
 
         bindTask?.cancel()
         bindTask = Task { [weak self] in
-            let hydrated = await EpisodeScraperService.hydrateCandidate(candidate)
+            let hydrated = await EpisodeScraperService.hydrateCandidate(
+                candidate,
+                tmdbApiKey: tmdbApiKey
+            )
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self = self, !Task.isCancelled else { return }
@@ -668,11 +678,13 @@ public final class SeriesScrapeSheetViewController: UIViewController, UISearchBa
                 self.seriesDraft.source = hydrated.source
                 self.seriesDraft.subjectId = hydrated.subjectId
                 self.seriesDraft.matchedTitle = hydrated.title
+                self.seriesDraft.originalTitle = hydrated.originalTitle
                 self.seriesDraft.matchedYear = hydrated.year
                 self.seriesDraft.isTv = hydrated.isTv
                 self.seriesDraft.isMotionComic = hydrated.isMotionComic
                 self.seriesDraft.posterUrl = hydrated.posterUrl
                 self.seriesDraft.backdropUrl = hydrated.backdropUrl
+                self.seriesDraft.logoUrl = hydrated.logoUrl
                 self.seriesDraft.synopsis = hydrated.synopsis
                 self.seriesDraft.doubanScore = hydrated.rating
                 self.seriesDraft.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
@@ -680,6 +692,7 @@ public final class SeriesScrapeSheetViewController: UIViewController, UISearchBa
                 self.persistOverrides()
                 MarcoHaptics.success()
                 self.onUpdated()
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
                 self.dismiss(animated: true)
             }
         }
@@ -764,10 +777,70 @@ public final class SeriesScrapeSheetViewController: UIViewController, UISearchBa
 
     // MARK: - Persist & Reset
 
+    private func invalidateAllArtworkAndLogoCaches(
+        previousOverride: SeriesScrapeOverride?,
+        nextOverride: SeriesScrapeOverride?
+    ) {
+        let titles: [String] = [
+            video.title,
+            previousOverride?.matchedTitle ?? "",
+            previousOverride?.originalTitle ?? "",
+            nextOverride?.matchedTitle ?? "",
+            nextOverride?.originalTitle ?? "",
+        ]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        let years: [String] = [
+            video.year,
+            previousOverride?.matchedYear ?? "",
+            nextOverride?.matchedYear ?? "",
+        ]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        let artworkUrls: [String] = [
+            video.poster,
+            video.backdropUrl,
+            previousOverride?.posterUrl ?? "",
+            previousOverride?.backdropUrl ?? "",
+            nextOverride?.posterUrl ?? "",
+            nextOverride?.backdropUrl ?? "",
+        ]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        let logoUrls: [String] = [
+            video.logoUrl,
+            previousOverride?.logoUrl ?? "",
+            nextOverride?.logoUrl ?? "",
+        ]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        PosterImageLoader.shared.invalidateArtworkCachesForManualScrape(
+            titles: titles,
+            years: years,
+            urls: artworkUrls
+        )
+        StylizedTitleLogoService.shared.invalidateLogoCachesForManualScrape(
+            titles: titles,
+            years: years,
+            directUrls: logoUrls
+        )
+        CinemaDepthTitleView.invalidateDecodedLogoCaches(
+            titles: titles,
+            years: years,
+            directUrls: logoUrls
+        )
+        TmdbNetworkCoordinator.shared.invalidateSharedImagesCache(titles: titles)
+    }
+
     private func persistOverrides() {
         guard !site.isEffectivelyPrivate else { return }
         let sKey = Self.seriesOverrideKey(site: site, video: video)
         var seriesMap = store.storage.seriesScrapeOverrides()
+        let previousOverride = seriesMap[sKey]
         seriesDraft.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
         if seriesDraft.isEmpty {
             seriesMap.removeValue(forKey: sKey)
@@ -784,6 +857,11 @@ public final class SeriesScrapeSheetViewController: UIViewController, UISearchBa
             epMap[eKey] = episodeDraft
         }
         store.storage.saveEpisodeScrapeOverrides(epMap)
+
+        invalidateAllArtworkAndLogoCaches(
+            previousOverride: previousOverride,
+            nextOverride: seriesDraft.isEmpty ? nil : seriesDraft
+        )
 
         let scrapedPosterUrl = seriesDraft.posterUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         if !scrapedPosterUrl.isEmpty {
@@ -806,7 +884,8 @@ public final class SeriesScrapeSheetViewController: UIViewController, UISearchBa
                 isPrivate: false,
                 title: targetTitle,
                 year: effectiveYear,
-                maxPixelDimension: 720,
+                preferHighRes: true,
+                maxPixelDimension: 2400,
                 preferPortrait: true,
                 wantMotionComic: effectiveMotionComic,
                 isAnime: effectiveAnime
@@ -842,11 +921,13 @@ public final class SeriesScrapeSheetViewController: UIViewController, UISearchBa
         MarcoHaptics.success()
         persistOverrides()
         onUpdated()
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
         dismiss(animated: true)
     }
 
     @objc private func handleResetDefault() {
         MarcoHaptics.warning()
+        let previousOverride = store.storage.seriesScrapeOverrides()[Self.seriesOverrideKey(site: site, video: video)]
         seriesDraft = SeriesScrapeOverride()
         episodeDraft = EpisodeScrapeOverride()
         if !site.isEffectivelyPrivate {
@@ -857,10 +938,13 @@ public final class SeriesScrapeSheetViewController: UIViewController, UISearchBa
             var eMap = store.storage.episodeScrapeOverrides()
             eMap.removeValue(forKey: Self.episodeOverrideKey(site: site, video: video))
             store.storage.saveEpisodeScrapeOverrides(eMap)
+
+            invalidateAllArtworkAndLogoCaches(previousOverride: previousOverride, nextOverride: nil)
         }
         syncEpisodeControlsFromDraft()
         recomputeLineScrape()
         onUpdated()
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
         dismiss(animated: true)
     }
 

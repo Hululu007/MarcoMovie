@@ -2246,6 +2246,12 @@ public struct StylizedLogoResolved: Equatable, Sendable {
 
 public typealias StylizedTitleLogoResult = StylizedLogoResolved
 
+public extension Notification.Name {
+    /// Posted on the main queue when an authoritative background TMDB ClearLogo refresh completes
+    /// so currently visible `CinemaDepthTitleView` instances immediately upgrade from any provisional logo.
+    static let marcoClearLogoDidRefresh = Notification.Name("marco.clearlogo.didRefresh")
+}
+
 /// Resolves validated transparent PNG title logos via an authoritative staged pipeline:
 /// - Tier 1: Direct URL from `SeriesScrapeOverride.logoUrl` or `CmsVideo.logoUrl` (Emby/Jellyfin/Plex/CMS)
 /// - Stage A (Authoritative Sources Concurrently — never interrupted by web image scrapers):
@@ -2263,7 +2269,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     public static let shared = StylizedTitleLogoService()
 
     public static let cacheSchemaVersionKey = "marco.clearlogo.cache_schema_version"
-    public static let currentCacheSchemaVersion = 4
+    public static let currentCacheSchemaVersion = 5
     public static let defaultCacheDirectoryName = "MarcoClearLogos"
     private static let legacyCacheDirectoryName = "MarcoTitleLogos"
 
@@ -3511,6 +3517,141 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Targeted full-stack cache invalidation invoked when the user manually scrapes or resets a series:
+    /// wipes matching RAM (`publicMemoryCache` & `privateMemoryCache`), `missCache`, `inFlightResolutions`,
+    /// `backgroundTmdbRefreshTasks`, APFS disk `.png` + `.meta.json` files + `diskFilenameIndex`,
+    /// and cached Douban fast metadata so newly scraped ClearLogos render immediately.
+    public func invalidateLogoCachesForManualScrape(
+        titles: [String],
+        years: [String] = [],
+        directUrls: [String] = []
+    ) {
+        let cleanedTitles: Set<String> = Set(
+            titles.flatMap { raw -> [String] in
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return [] }
+                var variants: [String] = []
+                let parsed = CanonicalTitleCleaner.parse(trimmed, year: nil).cleanedTitle
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased()
+                if !parsed.isEmpty {
+                    variants.append(parsed)
+                }
+                let rawLower = trimmed.lowercased()
+                if !rawLower.isEmpty {
+                    variants.append(rawLower)
+                }
+                if let root = Self.deriveSeasonStrippedRootTitle(from: trimmed)?.lowercased(), !root.isEmpty {
+                    variants.append(root)
+                }
+                return variants
+            }
+        )
+        var yearVariants: Set<String> = [""]
+        for y in years {
+            let extracted = Self.extractFourDigitYear(y)
+            if !extracted.isEmpty { yearVariants.insert(extracted) }
+        }
+        for t in titles {
+            if let extracted = CanonicalTitleCleaner.extractYear(from: t, fallbackYear: nil), !extracted.isEmpty {
+                yearVariants.insert(extracted)
+            }
+        }
+        let cleanedDirectUrls: [String] = Array(
+            Set(
+                directUrls
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+            )
+        )
+        let workTags = [
+            AnimeContextResolver.cacheKeySuffix(wantMotionComic: false, isAnime: false),
+            AnimeContextResolver.cacheKeySuffix(wantMotionComic: false, isAnime: true),
+            AnimeContextResolver.cacheKeySuffix(wantMotionComic: true, isAnime: false),
+        ]
+
+        var targetKeys = Set<String>()
+        for t in cleanedTitles {
+            for y in yearVariants {
+                for tag in workTags {
+                    targetKeys.insert("title|\(t)|\(y)|\(tag)")
+                    for url in cleanedDirectUrls {
+                        targetKeys.insert("direct|\(url)|\(t)|\(y)|\(tag)")
+                    }
+                }
+            }
+        }
+
+        for key in targetKeys {
+            publicMemoryCache.removeObject(forKey: key as NSString)
+            privateMemoryCache.removeObject(forKey: key as NSString)
+        }
+
+        var entriesToCancel: [CoalescedLogoEntry] = []
+        var seenEntries = Set<ObjectIdentifier>()
+        var bgToCancel: [BackgroundTmdbRefreshEntry] = []
+        var removedFilenames = Set<String>()
+
+        let targetHashes: [String] = targetKeys.map { Self.sha256Hex($0) }
+        for hash in targetHashes {
+            removedFilenames.insert("\(hash).png")
+        }
+
+        lock.lock()
+        if !cleanedTitles.isEmpty {
+            missCache = missCache.filter { entry in
+                let key = entry.key
+                if targetKeys.contains(where: { key.hasSuffix("|\($0)") }) {
+                    return false
+                }
+                return !cleanedTitles.contains { t in key.contains("|\(t)|") }
+            }
+            for (k, entry) in inFlightResolutions {
+                let matches = targetKeys.contains(where: { k.contains("|\($0)|") })
+                    || cleanedTitles.contains { t in k.contains("|\(t)|") }
+                if matches {
+                    inFlightResolutions.removeValue(forKey: k)
+                    if seenEntries.insert(ObjectIdentifier(entry)).inserted {
+                        entriesToCancel.append(entry)
+                    }
+                }
+            }
+            for (k, bg) in backgroundTmdbRefreshTasks {
+                let matches = targetKeys.contains(k)
+                    || cleanedTitles.contains { t in k.contains("|\(t)|") }
+                if matches {
+                    backgroundTmdbRefreshTasks.removeValue(forKey: k)
+                    bgToCancel.append(bg)
+                }
+            }
+        }
+        if var existingIndex = diskFilenameIndex, !removedFilenames.isEmpty {
+            existingIndex.subtract(removedFilenames)
+            diskFilenameIndex = existingIndex
+        }
+        lock.unlock()
+
+        for entry in entriesToCancel {
+            entry.cancelAll()
+        }
+        for bg in bgToCancel {
+            bg.refreshTask.cancel()
+            bg.tmdbTask.cancel()
+        }
+
+        if let dir = diskCacheDirectory, !targetHashes.isEmpty {
+            let fm = FileManager.default
+            for hash in targetHashes {
+                let pngUrl = dir.appendingPathComponent("\(hash).png")
+                let metaUrl = dir.appendingPathComponent("\(hash).meta.json")
+                try? fm.removeItem(at: pngUrl)
+                try? fm.removeItem(at: metaUrl)
+            }
+        }
+
+        Self.clearDoubanFastMetadataCache()
+    }
+
     /// Canonical normalized title/year/work-form cache key shared across Home Hero and Detail
     /// so navigating from Home Hero to Detail gets a 0ms instant memory hit without cross-polluting
     /// motion-comic (`mc1`), anime (`mc0|an1`), and live-action (`mc0`) caches.
@@ -3621,9 +3762,10 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         tmdbApiKey: String = "",
         isPrivate: Bool = false,
         session: URLSession? = nil,
-        ignoreMissCache: Bool = false
+        ignoreMissCache: Bool = false,
+        bypassCache: Bool = false
     ) async -> StylizedLogoResolved? {
-        if let hit = cachedLogo(for: video, override: override, isPrivate: isPrivate) {
+        if !bypassCache, let hit = cachedLogo(for: video, override: override, isPrivate: isPrivate) {
             return hit
         }
 
@@ -3656,7 +3798,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             && coordinator.isImageLikelyReachable()
         let scopePrefix = "\(isPrivate ? "priv" : "pub")|\(tmdbAvailable ? "1" : "0")|\(keyTag)"
         let missKey = "\(scopePrefix)|\(key)"
-        let effectiveIgnoreMissCache = ignoreMissCache || tmdbConfigChanged
+        let effectiveIgnoreMissCache = ignoreMissCache || bypassCache || tmdbConfigChanged
 
         if effectiveIgnoreMissCache {
             clearMissCache(for: video, override: override)
@@ -3666,8 +3808,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
         // Coalesce concurrent `resolveLogo` calls for the same title (including across `(title, "")`
         // and `(title, year)`) so rapid Hero scrolling and Hero->Detail transitions share a single
-        // disk check and staged lookup.
-        guard !key.isEmpty else {
+        // disk check and staged lookup. When `bypassCache == true` (manual scrape), run a fresh lookup.
+        guard !key.isEmpty, !bypassCache else {
             return await performResolveLogo(
                 for: video,
                 override: override,
@@ -3677,7 +3819,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 missKey: missKey,
                 isPrivate: isPrivate,
                 session: session,
-                ignoreMissCache: effectiveIgnoreMissCache
+                ignoreMissCache: effectiveIgnoreMissCache,
+                bypassCache: bypassCache
             )
         }
 
@@ -3739,7 +3882,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                     missKey: missKey,
                     isPrivate: isPrivate,
                     session: session,
-                    ignoreMissCache: effectiveIgnoreMissCache
+                    ignoreMissCache: effectiveIgnoreMissCache,
+                    bypassCache: false
                 )
             }
         }
@@ -3771,15 +3915,16 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         missKey: String,
         isPrivate: Bool,
         session: URLSession?,
-        ignoreMissCache: Bool
+        ignoreMissCache: Bool,
+        bypassCache: Bool = false
     ) async -> StylizedLogoResolved? {
-        if let memHit = cachedLogo(for: video, override: override, isPrivate: isPrivate) {
+        if !bypassCache, let memHit = cachedLogo(for: video, override: override, isPrivate: isPrivate) {
             return memHit
         }
 
         // Off-main-thread APFS disk cache lookup on dedicated `.userInitiated` queue
         // with 0ms in-memory filename index miss fast-path.
-        if !isPrivate, !keys.primaryKey.isEmpty {
+        if !bypassCache, !isPrivate, !keys.primaryKey.isEmpty {
             if let diskHit = await readDiskCacheAsync(for: keys) {
                 storeInMemory(diskHit, keys: keys, isPrivate: false)
                 return diskHit
@@ -3887,6 +4032,10 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         let bingSession = session ?? Self.sharedBingSession
 
         let fallbackOriginalTitle: String? = {
+            let overrideOrig = override?.originalTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !overrideOrig.isEmpty {
+                return overrideOrig
+            }
             if let doubanOrig = cachedDoubanMeta?.originalTitle.trimmingCharacters(in: .whitespacesAndNewlines),
                !doubanOrig.isEmpty
             {
@@ -4507,6 +4656,19 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             }
             await self.storeCacheAsync(authoritative, keys: keys, isPrivate: false)
             self.clearMiss(missKey)
+            let userInfo: [String: Any] = [
+                "cacheKey": keys.primaryKey,
+                "titleKey": keys.titleKey,
+                "yearlessKey": keys.yearlessKey,
+                "tier": authoritative.tier,
+            ]
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(
+                    name: .marcoClearLogoDidRefresh,
+                    object: self,
+                    userInfo: userInfo
+                )
+            }
         }
         previous = backgroundTmdbRefreshTasks[key]
         backgroundTmdbRefreshTasks[key] = BackgroundTmdbRefreshEntry(
@@ -4532,8 +4694,10 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     private static let bingLogoSpamTokens: [String] = [
         "教育", "培训", "有限公司", "有限责任公司", "股份有限公司", "集团", "科技", "学校", "学院", "医院", "招聘",
         "银行", "房产", "律师", "地产", "建材", "医疗", "装修", "餐饮", "物流",
-        "航运", "海运", "企业", "商标", "实业", "商贸",
+        "航运", "海运", "企业", "商标", "实业", "商贸", "游艇", "邮轮", "渡轮", "咨询",
         "maritime", "holdings", "logistics", "corporation", "trademark", "consulting", "industries", "manufacturing", "pharmaceutical", "supermarket", "wholesale",
+        "accenture", "yacht", "yachts", "boats", "ferry", "cruises", "fjordline", "fjord1",
+        "seeklogo", "worldvectorlogo", "1000logos", "logos-world", "logowik", "brandslogo", "brandfetch", "companieslogo", "brandsoftheworld", "vectorlogo", "logodownload", "cleanpng",
         "素材", "模板", "千图", "摄图", "昵图", "包图", "我图", "觅知", "千库",
         "58pic", "ibaotu", "699pic", "nipic", "51miz", "pngtree", "vecteezy",
         "电影节", "国际电影节", "film festival", "filmfestival", "展映",
@@ -4544,7 +4708,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         "maritime", "shipping", "holdings", "logistics", "corp", "corporation",
         "llc", "ltd", "limited", "inc", "gmbh", "plc", "group", "bank",
         "banking", "finance", "financial", "insurance", "company", "brand",
-        "trademark", "ventures", "solutions",
+        "trademark", "ventures", "solutions", "agency", "consultancy", "studio",
+        "motors", "automotive", "marine", "yacht", "boats", "ferry",
     ]
 
     /// Target-aware spam & corporate brand filter for Bing logo candidate metadata and domestic SSR cards.
@@ -4578,8 +4743,9 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     }
 
     private static let bingEntertainmentCues: [String] = [
-        "电影", "电视", "剧集", "动漫", "番剧", "动画", "影院", "片名", "海报",
-        "clearlogo", "tmdb", "fanart", "douban", "imdb", "movie", "series", "anime", "film", "drama",
+        "电影", "电视", "剧集", "电视剧", "网剧", "剧名", "影视", "动漫", "番剧", "动画", "影院", "片名", "海报",
+        "clearlogo", "tmdb", "themoviedb", "fanart", "douban", "imdb", "movie", "series", "anime", "film", "drama",
+        "netflix", "hbo", "disney", "apple tv", "bilibili", "tencent", "iqiyi", "youku", "season", "episode", "trailer", "tv show",
     ]
 
     private static let chineseRegionAreaTagCues: [String] = [
@@ -4694,6 +4860,53 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         return normalized
     }
 
+    /// Selects the highest-priority Simplified-Chinese-first ClearLogo URL from a TMDB `/images` JSON payload,
+    /// applying `.svg -> .png` CDN rasterization and user custom image mirror normalization.
+    public static func selectBestTmdbLogoUrl(
+        fromImagesJson root: [String: Any],
+        title: String,
+        area: String = "",
+        tag: String = "",
+        isAnime: Bool = false,
+        storage: IOSStorageManager = .shared
+    ) -> String? {
+        guard let logos = root["logos"] as? [[String: Any]], !logos.isEmpty else {
+            return nil
+        }
+        let origLang = (root["_marco_original_language"] as? String)
+        let originCountries = (root["_marco_origin_country"] as? [String]) ?? []
+        let expectsZh = expectsChineseScript(
+            title: title,
+            area: area,
+            tag: tag,
+            tmdbOriginalLanguage: origLang,
+            tmdbOriginCountries: originCountries
+        )
+        let rankedPrimary = rankTmdbLogoFilePaths(
+            from: logos,
+            expectsChineseScript: expectsZh,
+            originalLanguage: origLang,
+            isAnime: isAnime
+        )
+        let chosenPath: String? = rankedPrimary.first ?? rankTmdbFallbackLogoFilePaths(
+            from: logos,
+            originalLanguage: origLang,
+            isAnime: isAnime
+        ).first
+        guard let rawPath = chosenPath, !rawPath.isEmpty else {
+            return nil
+        }
+        let cdnPath = rewriteTmdbLogoPathForCdn(rawPath)
+        guard !cdnPath.isEmpty else { return nil }
+        let rawOriginalUrl = "https://image.tmdb.org/t/p/original\(cdnPath)"
+        let normalized = TmdbNetworkCoordinator.shared.normalizeTmdbImageUrl(
+            rawOriginalUrl,
+            preferredSize: .heroOriginal,
+            storage: storage
+        )
+        return normalized.isEmpty ? nil : normalized
+    }
+
     /// Extracts prioritized transparent logo candidate URLs from Bing `images/async` HTML,
     /// combining upgraded Bing domestic edge CDN thumbnails (`turl`, `w=1200`) and original URLs (`murl`)
     /// with domestic-host prioritization, bidirectional motion-comic isolation, and interleaved racing order.
@@ -4708,6 +4921,13 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             guard let scalar = ch.unicodeScalars.first else { return false }
             return (0x4E00...0x9FFF).contains(scalar.value)
         }
+        let targetLatinWords = extractWordBoundaryLatinTokens(from: targetTitle)
+        let isShortAmbiguousTitle: Bool = {
+            if !targetCjkChars.isEmpty {
+                return targetCjkChars.count <= 2 && targetLatinWords.isEmpty
+            }
+            return targetLatinWords.count <= 2
+        }()
         var seen = Set<String>()
         var turlCandidates: [(url: String, priority: Int, index: Int)] = []
         var murlCandidates: [(url: String, priority: Int, index: Int)] = []
@@ -4800,8 +5020,17 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                     return hits >= needed
                 }()
                 let hasEntertainmentCue = bingEntertainmentCues.contains(where: { metaLower.contains($0) })
-                guard exactMatch || (cjkOverlapOk && hasEntertainmentCue) else {
-                    continue
+                // Short/ambiguous titles (<=2 Han chars like "峡湾" or <=2 Latin words like "Fjord")
+                // MUST carry an explicit film/TV/entertainment cue so corporate brand logos ("Fjord Logo PNG")
+                // can never hijack the movie's ClearLogo slot.
+                if isShortAmbiguousTitle {
+                    guard (exactMatch || cjkOverlapOk) && hasEntertainmentCue else {
+                        continue
+                    }
+                } else {
+                    guard exactMatch || (cjkOverlapOk && hasEntertainmentCue) else {
+                        continue
+                    }
                 }
                 if exactMatch && hasEntertainmentCue {
                     relevanceBonus = 4
@@ -7081,7 +7310,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 expectsChineseScript: expectsZh,
                 originalLanguage: tmdbOrigLang,
                 isAnime: effectiveIsAnime
-            ).prefix(effectiveIsAnime ? 6 : 6)
+            ).prefix(12)
         )
         // Phase 1: Strictly prefer Simplified Chinese (`zh-CN/SG/Hans/cn` > regionless `zh` via CFStringTransform OCR > `zh-TW/HK/Hant`).
         // For anime, `rankTmdbLogoFilePaths(..., isAnime: true)` retains `ja`/`null`/`en` after `zh`;

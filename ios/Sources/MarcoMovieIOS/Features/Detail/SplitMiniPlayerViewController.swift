@@ -169,7 +169,10 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private var depotSwitchTask: Task<Void, Never>?
     private var depotSearchTask: Task<Void, Never>?
     private var posterToken: PosterImageLoadToken?
+    private var textlessKeyArtToken: UUID?
     private var artworkLoadGeneration: UInt64 = 0
+    private var textlessKeyArtGeneration: UInt64 = 0
+    private var hasAppliedTextlessKeyArt: Bool = false
     private var stateObserver: NSObjectProtocol?
     private var postureObserver: NSObjectProtocol?
     private var networkObserver: NSObjectProtocol?
@@ -436,6 +439,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
         depotSearchTask?.cancel()
         networkRecoveryDebounceTask?.cancel()
         posterToken?.cancel()
+        if let token = textlessKeyArtToken {
+            PosterImageLoader.shared.cancelTextlessKeyArtLoad(token)
+        }
         failoverToastHideWorkItem?.cancel()
         if let observer = stateObserver {
             NotificationCenter.default.removeObserver(observer)
@@ -5216,9 +5222,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     // MARK: - Section Rendering
 
-    private func renderAllSections() {
-        renderMiniStagePosterArtwork()
-        renderCompactHeader()
+    private func renderAllSections(forceManualScrapeRefresh: Bool = false) {
+        renderMiniStagePosterArtwork(forceManualScrapeRefresh: forceManualScrapeRefresh)
+        renderCompactHeader(forceManualScrapeRefresh: forceManualScrapeRefresh)
         updateNoticeBanner()
         refreshRouteControlCard()
         rebuildMultiSeasonBar()
@@ -5226,59 +5232,96 @@ public final class SplitMiniPlayerViewController: UIViewController,
         renderCastSection()
     }
 
-    private func renderMiniStagePosterArtwork() {
+    private func renderMiniStagePosterArtwork(forceManualScrapeRefresh: Bool = false) {
         let displayVideo = effectiveVideoForDisplay
         let isPrivate = activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
         let siteHeaders = activeSite.headers
 
         posterToken?.cancel()
         posterToken = nil
+        if let token = textlessKeyArtToken {
+            PosterImageLoader.shared.cancelTextlessKeyArtLoad(token)
+            textlessKeyArtToken = nil
+        }
         artworkLoadGeneration &+= 1
+        textlessKeyArtGeneration &+= 1
         let expectedGen = artworkLoadGeneration
+        let expectedTextlessGen = textlessKeyArtGeneration
+        hasAppliedTextlessKeyArt = false
+
+        let stageBounds = miniStagePosterView.bounds
+        let stageAspectRatio: Double = (stageBounds.width > 20 && stageBounds.height > 20)
+            ? Double(stageBounds.width / stageBounds.height)
+            : (16.0 / 9.0)
+        let aspectBucket = HeroArtworkAspectBucket.classify(aspectRatio: stageAspectRatio)
+        let preferPortrait = (aspectBucket == .portrait)
 
         let backdropUrl = resolvedSeriesBackdropFallbackUrl
         let posterUrl = displayVideo.poster.trimmingCharacters(in: .whitespacesAndNewlines)
-        let primaryUrl = !backdropUrl.isEmpty ? backdropUrl : posterUrl
-        let lookupTitle = displayVideo.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawLookupYear = displayVideo.year.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lookupYear: String? = rawLookupYear.isEmpty ? nil : rawLookupYear
+        let primaryUrl: String = (aspectBucket == .landscape)
+            ? (!backdropUrl.isEmpty ? backdropUrl : posterUrl)
+            : (!posterUrl.isEmpty ? posterUrl : backdropUrl)
+
+        let rawMatchedTitle = activeSeriesOverride?.matchedTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let lookupTitle: String = {
+            if !rawMatchedTitle.isEmpty { return rawMatchedTitle }
+            let cleaned = CanonicalTitleCleaner.clean(displayVideo.title)
+            return cleaned.isEmpty
+                ? displayVideo.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                : cleaned
+        }()
+        let rawMatchedYear = activeSeriesOverride?.matchedYear.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let lookupYear: String? = !rawMatchedYear.isEmpty
+            ? rawMatchedYear
+            : CanonicalTitleCleaner.extractYear(from: displayVideo.title, fallbackYear: displayVideo.year)
+
+        let tmdbApiKey = store.storage.tmdbApiKey()
         let animeDecision = AnimeContextResolver.resolve(video: displayVideo, override: activeSeriesOverride)
         let wantMotionComic = animeDecision.isMotionComic
         let isAnime = animeDecision.isAnime
 
+        let overridePosterUrl = activeSeriesOverride?.posterUrl.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let overrideBackdropUrl = activeSeriesOverride?.backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let explicitOverrideArtworkUrl: String? = (aspectBucket == .landscape)
+            ? (overrideBackdropUrl.isEmpty ? nil : overrideBackdropUrl)
+            : (overridePosterUrl.isEmpty ? nil : overridePosterUrl)
+
         // Priority 1: 0ms handoff image passed directly from Stage 1 (zero placeholder flash)
         var hasImmediateArtwork = false
-        if let handedOff = initialPosterImage {
+        if !forceManualScrapeRefresh, let handedOff = initialPosterImage {
             miniStagePosterView.image = handedOff
             currentPosterImage = handedOff
             hasImmediateArtwork = true
-        } else if !isPrivate, !lookupTitle.isEmpty,
+        } else if !forceManualScrapeRefresh, !isPrivate, !lookupTitle.isEmpty,
                   let cachedKeyArt = PosterImageLoader.shared.cachedTextlessKeyArt(
                       title: lookupTitle,
                       year: lookupYear,
-                      preferPortrait: false,
+                      preferPortrait: preferPortrait,
                       wantMotionComic: wantMotionComic,
-                      isAnime: isAnime
+                      isAnime: isAnime,
+                      targetAspectRatio: stageAspectRatio
                   ) ?? PosterImageLoader.shared.cachedTextlessKeyArt(
                       title: lookupTitle,
                       year: lookupYear,
-                      preferPortrait: true,
+                      preferPortrait: !preferPortrait,
                       wantMotionComic: wantMotionComic,
                       isAnime: isAnime
                   )
         {
-            // Priority 2: 0ms shared textless key-art cache (landscape preferred, portrait fallback)
+            // Priority 2: 0ms shared textless key-art cache (matching stage aspect bucket preferred)
             miniStagePosterView.image = cachedKeyArt
             currentPosterImage = cachedKeyArt
             hasImmediateArtwork = true
-        } else if let cached = PosterImageLoader.shared.cachedImage(
+            hasAppliedTextlessKeyArt = true
+        } else if !forceManualScrapeRefresh, let cached = PosterImageLoader.shared.cachedImage(
             urlString: primaryUrl,
             headers: siteHeaders,
             isPrivate: isPrivate,
-            title: displayVideo.title,
-            year: displayVideo.year,
+            title: lookupTitle,
+            year: lookupYear ?? "",
             preferHighRes: true,
-            maxPixelDimension: 1440,
+            maxPixelDimension: 1920,
+            preferPortrait: preferPortrait,
             wantMotionComic: wantMotionComic,
             isAnime: isAnime
         ) {
@@ -5286,13 +5329,13 @@ public final class SplitMiniPlayerViewController: UIViewController,
             miniStagePosterView.image = cached
             currentPosterImage = cached
             hasImmediateArtwork = true
-        } else {
-            // Priority 4: Studio placeholder only if all 3 zero-latency paths miss
+        } else if miniStagePosterView.image == nil {
+            // Priority 4: Studio placeholder only if nothing is currently displayed
             let placeholder = PosterImageLoader.makeStudioPlaceholder(
-                title: displayVideo.title,
+                title: lookupTitle.isEmpty ? displayVideo.title : lookupTitle,
                 subtitle: displayVideo.remarks,
                 seed: displayVideo.id,
-                aspectRatio: 16.0 / 9.0,
+                aspectRatio: stageAspectRatio,
                 includeText: false
             )
             miniStagePosterView.image = placeholder
@@ -5301,26 +5344,80 @@ public final class SplitMiniPlayerViewController: UIViewController,
             }
         }
 
-        guard !hasImmediateArtwork, !primaryUrl.isEmpty else { return }
+        // Priority 5: Async aspect-adaptive clean textless key-art resolution (honors manual scrape immediately)
+        if !isPrivate, !lookupTitle.isEmpty, (forceManualScrapeRefresh || !hasAppliedTextlessKeyArt) {
+            let explicitBackdropCandidates = [
+                activeSeriesOverride?.backdropUrl ?? "",
+                displayVideo.backdropUrl,
+            ]
+            let genuineBackdropUrl: String? = explicitBackdropCandidates
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty && $0 != posterUrl }
+            let hasOriginalPoster = !video.poster.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !posterUrl.isEmpty
+            let token = PosterImageLoader.shared.loadTextlessKeyArt(
+                title: lookupTitle,
+                year: lookupYear,
+                preferPortrait: preferPortrait,
+                tmdbApiKey: tmdbApiKey,
+                maxPixelDimension: 2400,
+                videoId: displayVideo.id,
+                videoBackdropUrl: genuineBackdropUrl,
+                hasOriginalPoster: hasOriginalPoster,
+                wantMotionComic: wantMotionComic,
+                isAnime: isAnime,
+                targetAspectRatio: stageAspectRatio,
+                explicitOverrideArtworkUrl: explicitOverrideArtworkUrl,
+                bypassCache: forceManualScrapeRefresh
+            ) { @MainActor [weak self] cleanImage in
+                guard let self = self,
+                      self.textlessKeyArtGeneration == expectedTextlessGen,
+                      let cleanImage = cleanImage
+                else { return }
+                self.textlessKeyArtToken = nil
+                self.hasAppliedTextlessKeyArt = true
+                self.currentPosterImage = cleanImage
+                UIView.transition(
+                    with: self.miniStagePosterView,
+                    duration: 0.20,
+                    options: [.transitionCrossDissolve, .allowUserInteraction]
+                ) {
+                    self.miniStagePosterView.image = cleanImage
+                }
+            }
+            if textlessKeyArtGeneration == expectedTextlessGen {
+                textlessKeyArtToken = token
+            }
+        }
+
+        guard !hasImmediateArtwork, !hasAppliedTextlessKeyArt, !primaryUrl.isEmpty else { return }
         posterToken = PosterImageLoader.shared.loadImage(
             urlString: primaryUrl,
             headers: siteHeaders,
             isPrivate: isPrivate,
-            title: displayVideo.title,
-            year: displayVideo.year,
+            title: lookupTitle,
+            year: lookupYear ?? "",
             preferHighRes: true,
-            maxPixelDimension: 1440,
+            maxPixelDimension: 1920,
             priority: .heroImmediate,
+            preferPortrait: preferPortrait,
             wantMotionComic: wantMotionComic,
             isAnime: isAnime
         ) { [weak self] img in
-            guard let self = self, self.artworkLoadGeneration == expectedGen, let img = img else { return }
+            guard let self = self,
+                  self.artworkLoadGeneration == expectedGen,
+                  !self.hasAppliedTextlessKeyArt,
+                  let img = img
+            else { return }
             self.currentPosterImage = img
             self.miniStagePosterView.image = img
         }
     }
 
-    private func configureStage2DepthTitle(availableSafeWidth: CGFloat? = nil) {
+    private func configureStage2DepthTitle(
+        availableSafeWidth: CGFloat? = nil,
+        forceReload: Bool = false
+    ) {
         let displayVideo = effectiveVideoForDisplay
         let safeW: CGFloat = {
             if let explicit = availableSafeWidth, explicit > 1 { return explicit }
@@ -5343,13 +5440,14 @@ public final class SplitMiniPlayerViewController: UIViewController,
             maxWidth: max(180, availableLeftWidth),
             maxHeight: 50,
             alignment: .left,
-            ignoreMissCache: true
+            ignoreMissCache: true,
+            forceReload: forceReload
         )
     }
 
-    private func renderCompactHeader() {
+    private func renderCompactHeader(forceManualScrapeRefresh: Bool = false) {
         let displayVideo = effectiveVideoForDisplay
-        configureStage2DepthTitle()
+        configureStage2DepthTitle(forceReload: forceManualScrapeRefresh)
         matchedFileNameLabel.text = resolvedMatchedFileName()
 
         let rawSynopsis = displayVideo.description.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -6271,10 +6369,11 @@ public final class SplitMiniPlayerViewController: UIViewController,
             episodes: activeLine?.episodes ?? []
         ) { [weak self] in
             guard let self = self else { return }
+            self.initialPosterImage = nil
             self.loadScrapeOverrides()
             self.episodeMetaByNumber.removeAll()
             self.rebuildEpisodeOrderingForCurrentLine()
-            self.renderAllSections()
+            self.renderAllSections(forceManualScrapeRefresh: true)
             self.triggerAsyncEpisodeMetadataEnrichment()
         }
     }

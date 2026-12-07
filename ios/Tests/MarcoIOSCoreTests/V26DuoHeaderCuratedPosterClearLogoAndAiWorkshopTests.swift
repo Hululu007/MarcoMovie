@@ -1345,10 +1345,10 @@ final class V26DuoHeaderCuratedPosterClearLogoAndAiWorkshopTests: XCTestCase {
     func testVersion087PropagationInClientUserAgentsAndCopilotHeaders() {
         let bundled = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let expectedClientVersion = bundled.isEmpty ? "0.8.7" : bundled
+        let expectedClientVersion = bundled.isEmpty ? "0.8.8" : bundled
         XCTAssertEqual(ExternalMediaLibraryDispatcher.clientAppVersion, expectedClientVersion)
         let copilot = AiOAuthCoordinator.copilotHeaders()
-        XCTAssertEqual(copilot["Editor-Version"], "MarcoMovie/0.8.7")
-        XCTAssertEqual(copilot["Editor-Plugin-Version"], "MarcoMovie/0.8.7")
+        XCTAssertEqual(copilot["Editor-Version"], "MarcoMovie/0.8.8")
+        XCTAssertEqual(copilot["Editor-Plugin-Version"], "MarcoMovie/0.8.8")
     }
 }

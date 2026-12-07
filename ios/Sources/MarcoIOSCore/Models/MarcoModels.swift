@@ -3786,6 +3786,7 @@ public struct EpisodeManualCalibration: Codable, Hashable, Sendable {
 
 public struct SeriesScrapeOverride: Codable, Hashable, Sendable {
     public var matchedTitle: String
+    public var originalTitle: String
     public var matchedYear: String
     public var source: String
     public var subjectId: String
@@ -3808,7 +3809,7 @@ public struct SeriesScrapeOverride: Codable, Hashable, Sendable {
     public var rawJson: String
 
     private enum CodingKeys: String, CodingKey {
-        case matchedTitle, matchedYear, source, subjectId, isTv, isMotionComic
+        case matchedTitle, originalTitle, matchedYear, source, subjectId, isTv, isMotionComic
         case posterUrl, backdropUrl, logoUrl, synopsis, doubanScore, episodeOffset, sortByScrapedEpisode
         case hideSpecials, danmuTitleOverride, danmuAnimeId, danmuOrigin
         case episodeNumberOverrides, episodeCalibrations, updatedAtMs, rawJson
@@ -3816,6 +3817,7 @@ public struct SeriesScrapeOverride: Codable, Hashable, Sendable {
 
     public init(
         matchedTitle: String = "",
+        originalTitle: String = "",
         matchedYear: String = "",
         source: String = "",
         subjectId: String = "",
@@ -3838,6 +3840,7 @@ public struct SeriesScrapeOverride: Codable, Hashable, Sendable {
         rawJson: String = ""
     ) {
         self.matchedTitle = matchedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.originalTitle = originalTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         self.matchedYear = matchedYear.trimmingCharacters(in: .whitespacesAndNewlines)
         self.source = source.trimmingCharacters(in: .whitespacesAndNewlines)
         self.subjectId = subjectId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3864,6 +3867,7 @@ public struct SeriesScrapeOverride: Codable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
             matchedTitle: try c.decodeIfPresent(String.self, forKey: .matchedTitle) ?? "",
+            originalTitle: try c.decodeIfPresent(String.self, forKey: .originalTitle) ?? "",
             matchedYear: try c.decodeIfPresent(String.self, forKey: .matchedYear) ?? "",
             source: try c.decodeIfPresent(String.self, forKey: .source) ?? "",
             subjectId: try c.decodeIfPresent(String.self, forKey: .subjectId) ?? "",
@@ -3889,6 +3893,7 @@ public struct SeriesScrapeOverride: Codable, Hashable, Sendable {
 
     public var isEmpty: Bool {
         matchedTitle.isEmpty
+            && originalTitle.isEmpty
             && subjectId.isEmpty
             && posterUrl.isEmpty
             && backdropUrl.isEmpty
@@ -3927,8 +3932,11 @@ public struct SeriesScrapeOverride: Codable, Hashable, Sendable {
         }()
         let camelLogo = (dict["logoUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let resolvedLogoUrl = !camelLogo.isEmpty ? camelLogo : ((dict["logo_url"] as? String) ?? "")
+        let camelOrig = (dict["originalTitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedOrigTitle = !camelOrig.isEmpty ? camelOrig : ((dict["original_title"] as? String) ?? "")
         return SeriesScrapeOverride(
             matchedTitle: (dict["matchedTitle"] as? String) ?? "",
+            originalTitle: resolvedOrigTitle,
             matchedYear: (dict["matchedYear"] as? String) ?? "",
             source: (dict["source"] as? String) ?? "",
             subjectId: (dict["subjectId"] as? String) ?? "",

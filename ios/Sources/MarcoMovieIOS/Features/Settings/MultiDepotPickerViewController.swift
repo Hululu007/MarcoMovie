@@ -549,6 +549,7 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
     ) {
         let host = MarcoModalPresenter.topPresenter(from: presenter)
         let nav = UINavigationController(rootViewController: picker)
+        MarcoNavigationBarAppearance.apply(to: nav.navigationBar)
         nav.overrideUserInterfaceStyle = MarcoThemeManager.shared.currentInterfaceStyle
 
         let isPadRegular = UIDevice.current.userInterfaceIdiom == .pad

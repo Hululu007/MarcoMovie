@@ -4208,11 +4208,16 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         storage.setActiveSpace(isPrivate: false)
         AppStateStore.shared.isSimulatorDemoMode = true
 
-        // 1. Track 1 (PosterImageLoader): Schema v3 Key, Douban Rexxar index==0 Portrait Strict Gate & Orientation .up Normalization
+        // 1. Track 1 (PosterImageLoader): Schema v4 Key, Douban Rexxar index==0 Portrait Strict Gate & Orientation .up Normalization
         XCTAssertEqual(
             PosterImageLoader.keyArtCacheSchemaV3UserDefaultsKey,
             "marco.poster.keyart_cache_schema_v3",
-            "Key-art cache schema v3 UserDefaults key must match contract"
+            "Legacy key-art cache schema v3 UserDefaults key must remain defined"
+        )
+        XCTAssertEqual(
+            PosterImageLoader.keyArtCacheSchemaV4UserDefaultsKey,
+            "marco.poster.keyart_cache_schema_v4",
+            "Key-art cache schema v4 UserDefaults key must match contract"
         )
         let sampleKey = PosterImageLoader.textlessKeyArtCacheKeyForTesting(
             title: "星际穿越",
@@ -4221,8 +4226,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         )
         let diskKey = PosterImageLoader.textlessDiskCacheKeyForTesting(sampleKey)
         XCTAssertTrue(
-            diskKey.hasPrefix("textless_v3|"),
-            "Textless disk cache key must use textless_v3| namespace (got \(diskKey))"
+            diskKey.hasPrefix("textless_v4|"),
+            "Textless disk cache key must use textless_v4| namespace (got \(diskKey))"
         )
 
         let rexxarPortraitJson: [String: Any] = [

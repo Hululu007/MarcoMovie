@@ -347,6 +347,79 @@ public enum BookCoverArtworkFilter {
     public static let bingGossipAndIdiomNegativeQuerySuffix: String =
         " -微博 -小红书 -路透 -生图 -追剧团 -发布会 -成语 -拼音 -米字格"
 
+    /// Actor-solo, character-poster, cast-headshot, and celebrity portrait markers rejected across
+    /// Douban `type=R`, Baidu Baike, Tencent, iQIYI, and Bing poster artwork pipelines.
+    public static let actorSoloAndCharacterPosterMarkers: [String] = [
+        "单人海报",
+        "角色海报",
+        "人物海报",
+        "个人海报",
+        "定妆照",
+        "定妆海报",
+        "单人剧照",
+        "单人照",
+        "个人写真",
+        "明星写真",
+        "写真照",
+        "演员表",
+        "主演写真",
+        "角色介绍",
+        "角色剧照",
+        "人物志",
+        "生日海报",
+        "应援海报",
+        "官宣单人",
+        "character poster",
+        "character_poster",
+        "actor portrait",
+        "actor_portrait",
+        "cast portrait",
+        "cast_portrait",
+        "solo poster",
+        "headshot",
+        "celebrity photo",
+    ]
+
+    /// HTML/JSON enclosing-card context cues identifying cast/actor profile images (e.g. Baidu Baike
+    /// actor tables or Tencent/iQIYI star cards) rather than official work posters.
+    public static let actorSoloContextTokens: [String] = [
+        "单人海报",
+        "角色海报",
+        "人物海报",
+        "个人海报",
+        "定妆照",
+        "定妆海报",
+        "个人写真",
+        "明星写真",
+        "演员表",
+        "主演列表",
+        "演职员",
+        "角色介绍",
+        "actorlist",
+        "actor_list",
+        "castlist",
+        "cast_list",
+        "starinfo",
+        "star_info",
+        "starcard",
+        "star_card",
+        "celebrity",
+        "headshot",
+        "person_avatar",
+        "actor_pic",
+        "actor_img",
+        "actor_photo",
+        "character_pic",
+        "character_img",
+        "role_pic",
+        "role_img",
+        "profile_path",
+    ]
+
+    /// Bing search negative terms suppressing single-actor character posters and portrait headshots.
+    public static let bingActorSoloNegativeQuerySuffix: String =
+        " -单人海报 -角色海报 -人物海报 -定妆照 -写真 -演员"
+
     private static let htmlTagRegex = try! NSRegularExpression(pattern: #"<[^>]+>"#, options: [])
     private static let metaDescriptionRegex = try! NSRegularExpression(
         pattern: #"<meta[^>]+(?:name|property)\s*=\s*["'](?:description|og:description)["'][^>]+content\s*=\s*["']([^"']+)["']"#,
@@ -463,6 +536,103 @@ public enum BookCoverArtworkFilter {
             return true
         }
         return containsSocialGossipOrIdiomMarker(in: decodedLower)
+    }
+
+    /// Returns `true` if `text` contains actor-solo, character-poster, cast-headshot, or celebrity portrait markers
+    /// (skipping any marker that legitimately appears inside `targetTitle`).
+    public static func containsActorSoloOrCharacterPosterMarker(
+        in text: String,
+        targetTitle: String = ""
+    ) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let lower = trimmed.lowercased()
+        let targetLower = targetTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let compact = lower.unicodeScalars.filter { scalar in
+            !CharacterSet.whitespacesAndNewlines.contains(scalar)
+                && scalar != "-"
+                && scalar != "_"
+                && scalar != ":"
+                && scalar != "|"
+                && scalar != "/"
+                && scalar != "·"
+        }
+        let compactText = String(String.UnicodeScalarView(compact))
+        for marker in actorSoloAndCharacterPosterMarkers {
+            let markerCompact = marker.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "_", with: "")
+            if lower.contains(marker) || (!markerCompact.isEmpty && compactText.contains(markerCompact)) {
+                if !targetLower.isEmpty && targetLower.contains(marker) {
+                    continue
+                }
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Returns `true` if `urlString` points to an actor/character/cast profile photo URL or encodes
+    /// actor-solo / character-poster markers in its path/query.
+    public static func isActorSoloOrCharacterPosterUrl(
+        _ urlString: String,
+        targetTitle: String = ""
+    ) -> Bool {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        var decoded = trimmed
+        for _ in 0..<2 {
+            guard let next = decoded.removingPercentEncoding, next != decoded else { break }
+            decoded = next
+        }
+        let lower = decoded.lowercased()
+        let urlActorTokens = [
+            "/celebrity/", "/person/", "/actor/", "/cast/", "/star/",
+            "actor_pic", "actor_img", "actor_photo", "star_pic", "star_img",
+            "character_pic", "character_poster", "role_pic", "headshot",
+            "celebrity_pic", "person_avatar", "profile_path",
+        ]
+        if urlActorTokens.contains(where: { lower.contains($0) }) {
+            return true
+        }
+        return containsActorSoloOrCharacterPosterMarker(in: lower, targetTitle: targetTitle)
+    }
+
+    /// Returns `true` when an HTML/JSON card snippet surrounding an image candidate identifies an
+    /// actor/cast profile photo or single-actor character poster rather than an official work poster.
+    public static func isActorSoloPosterContext(
+        _ context: String,
+        targetTitle: String = ""
+    ) -> Bool {
+        let trimmed = context.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if containsActorSoloOrCharacterPosterMarker(in: trimmed, targetTitle: targetTitle) {
+            return true
+        }
+        let lower = trimmed.lowercased()
+        let targetLower = targetTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for token in actorSoloContextTokens {
+            if lower.contains(token) {
+                if !targetLower.isEmpty && targetLower.contains(token) {
+                    continue
+                }
+                return true
+            }
+        }
+        // Reject Baike/encyclopedia actor-role captions like `"饰 林默"` / `"饰演 男主"` when not part of targetTitle
+        if (lower.contains("饰演") || lower.contains("\"role\"") || lower.contains("\"rolename\"")
+            || lower.contains("\"charactername\"") || lower.contains("\"actorname\""))
+            && !targetLower.contains("饰演")
+        {
+            let hasOfficialMainCue = lower.contains("og:image")
+                || lower.contains("abstractpic")
+                || lower.contains("summary-pic")
+                || lower.contains("lemma-picture")
+                || lower.contains("vcover_vt_pic")
+                || lower.contains("vcover_hz_pic")
+            if !hasOfficialMainCue {
+                return true
+            }
+        }
+        return false
     }
 
     /// Evaluates whether a Baidu Baike HTML entry is a novel / book / literature page

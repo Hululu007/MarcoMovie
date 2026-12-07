@@ -1922,9 +1922,14 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 let expectedTextlessGen = textlessRequestGeneration
                 let directBackdrop = video.backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines)
                 let overrideBackdrop = effectiveOverride?.backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let rawBackdrop = !directBackdrop.isEmpty ? directBackdrop : overrideBackdrop
+                let overridePoster = effectiveOverride?.posterUrl.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let rawBackdrop = !overrideBackdrop.isEmpty ? overrideBackdrop : directBackdrop
                 let trimmedPoster = video.poster.trimmingCharacters(in: .whitespacesAndNewlines)
                 let cleanBackdrop: String? = (!rawBackdrop.isEmpty && rawBackdrop != trimmedPoster) ? rawBackdrop : nil
+                let aspectBucket = HeroArtworkAspectBucket.classify(aspectRatio: targetAspectRatio)
+                let explicitOverrideUrl: String? = (aspectBucket == .landscape)
+                    ? (overrideBackdrop.isEmpty ? nil : overrideBackdrop)
+                    : (overridePoster.isEmpty ? nil : overridePoster)
 
                 let token = PosterImageLoader.shared.loadTextlessKeyArt(
                     title: lookupTitle,
@@ -1937,7 +1942,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                     hasOriginalPoster: !trimmedPoster.isEmpty || !hdPosterUrl.isEmpty,
                     wantMotionComic: wantMotionComic,
                     isAnime: isAnime,
-                    targetAspectRatio: targetAspectRatio
+                    targetAspectRatio: targetAspectRatio,
+                    explicitOverrideArtworkUrl: explicitOverrideUrl
                 ) { @MainActor [weak self] cleanImage in
                     guard let self = self,
                           self.currentVideoId == expectedId,
@@ -2251,9 +2257,13 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         if !isPrivate && !lookupTitle.isEmpty {
             let directBackdrop = video.backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines)
             let overrideBackdrop = override?.backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let rawBackdrop = !directBackdrop.isEmpty ? directBackdrop : overrideBackdrop
+            let overridePoster = override?.posterUrl.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let rawBackdrop = !overrideBackdrop.isEmpty ? overrideBackdrop : directBackdrop
             let trimmedPoster = video.poster.trimmingCharacters(in: .whitespacesAndNewlines)
             let cleanBackdrop: String? = (!rawBackdrop.isEmpty && rawBackdrop != trimmedPoster) ? rawBackdrop : nil
+            let explicitOverrideUrl: String? = (targetBucket == .landscape)
+                ? (overrideBackdrop.isEmpty ? nil : overrideBackdrop)
+                : (overridePoster.isEmpty ? nil : overridePoster)
             let token = PosterImageLoader.shared.loadTextlessKeyArt(
                 title: lookupTitle,
                 year: lookupYear,
@@ -2265,7 +2275,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 hasOriginalPoster: !trimmedPoster.isEmpty,
                 wantMotionComic: wantMotionComic,
                 isAnime: isAnime,
-                targetAspectRatio: targetAspectRatio
+                targetAspectRatio: targetAspectRatio,
+                explicitOverrideArtworkUrl: explicitOverrideUrl
             ) { @MainActor [weak self] cleanImage in
                 guard let self = self,
                       self.currentVideoId == expectedId,
