@@ -474,23 +474,27 @@ public enum EpisodeScraperService {
         private var tasks: [String: (token: UUID, task: Task<Value, Never>)] = [:]
 
         func run(key: String, operation: @escaping @Sendable () async -> Value) async -> Value {
-            let task: Task<Value, Never>
-            lock.lock()
-            if let existing = tasks[key] {
-                task = existing.task
-                lock.unlock()
-            } else {
-                let token = UUID()
-                let newTask = Task<Value, Never> { [weak self] in
-                    let value = await operation()
-                    self?.remove(key: key, token: token)
-                    return value
-                }
-                tasks[key] = (token: token, task: newTask)
-                task = newTask
-                lock.unlock()
-            }
+            let task = acquireTask(key: key, operation: operation)
             return await task.value
+        }
+
+        private func acquireTask(
+            key: String,
+            operation: @escaping @Sendable () async -> Value
+        ) -> Task<Value, Never> {
+            lock.lock()
+            defer { lock.unlock() }
+            if let existing = tasks[key] {
+                return existing.task
+            }
+            let token = UUID()
+            let newTask = Task<Value, Never> { [weak self] in
+                let value = await operation()
+                self?.remove(key: key, token: token)
+                return value
+            }
+            tasks[key] = (token: token, task: newTask)
+            return newTask
         }
 
         private func remove(key: String, token: UUID) {

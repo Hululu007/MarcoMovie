@@ -646,6 +646,41 @@ def main() -> int:
 
     crash_after = _snapshot_crash_reports()
     new_crashes = sorted(crash_after - crash_before)
+    for crash_name in new_crashes:
+        src_crash = DIAG_DIR / crash_name
+        if not src_crash.is_file():
+            continue
+        dst_crash = out_dir / f"crash-{crash_name}.log"
+        try:
+            shutil.copy2(src_crash, dst_crash)
+            raw_text = src_crash.read_text(encoding="utf-8", errors="replace")
+            lines = raw_text.splitlines()
+            print(f"\n=== Crash Report Captured: {crash_name} ===", file=sys.stderr, flush=True)
+            # IPS JSON format has a 1-line JSON header followed by a full JSON body.
+            body_text = "\n".join(lines[1:]) if len(lines) > 1 and lines[0].lstrip().startswith("{") else raw_text
+            try:
+                ips = json.loads(body_text)
+                exc = ips.get("exception", {})
+                term = ips.get("termination", {})
+                fault_idx = ips.get("faultingThread")
+                print(f"exception={exc} termination={term} faultingThread={fault_idx}", file=sys.stderr, flush=True)
+                threads = ips.get("threads", [])
+                if isinstance(fault_idx, int) and 0 <= fault_idx < len(threads):
+                    used_imgs = ips.get("usedImages", [])
+                    for idx, frame in enumerate(threads[fault_idx].get("frames", [])[:25]):
+                        img_idx = frame.get("imageIndex")
+                        img_name = used_imgs[img_idx].get("name", "?") if isinstance(img_idx, int) and 0 <= img_idx < len(used_imgs) else "?"
+                        sym = frame.get("symbol", f"offset+{frame.get('imageOffset', '?')}")
+                        loc = frame.get("symbolLocation", "")
+                        src_file = frame.get("sourceFile", "")
+                        src_line = frame.get("sourceLine", "")
+                        src_tag = f" ({src_file}:{src_line})" if src_file else ""
+                        print(f"  #{idx:02d} {img_name} {sym}+{loc}{src_tag}", file=sys.stderr, flush=True)
+            except Exception:
+                for preview in lines[:40]:
+                    print(f"  {preview}", file=sys.stderr, flush=True)
+        except Exception as exc:
+            print(f"WARNING: Failed to copy crash report {crash_name}: {exc}", file=sys.stderr, flush=True)
 
     expected_pngs = (
         ["iphone_portrait_00_cold_start.png"]

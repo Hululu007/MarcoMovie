@@ -68,6 +68,8 @@ private struct V27MockHTTPResponse: Sendable {
 
 private final class V27MockURLProtocol: URLProtocol, @unchecked Sendable {
     private static let handlerBox = V27LockedBox<(@Sendable (URLRequest) -> V27MockHTTPResponse)?>(nil)
+    private let stateLock = NSLock()
+    private var isStopped = false
 
     static func setHandler(_ handler: (@Sendable (URLRequest) -> V27MockHTTPResponse)?) {
         handlerBox.value = handler
@@ -77,6 +79,11 @@ private final class V27MockURLProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
+        stateLock.lock()
+        let stoppedNow = isStopped
+        stateLock.unlock()
+        if stoppedNow { return }
+
         guard let url = request.url else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
@@ -86,6 +93,11 @@ private final class V27MockURLProtocol: URLProtocol, @unchecked Sendable {
             headers: [:],
             body: Data()
         )
+        stateLock.lock()
+        let cancelledAfterHandler = isStopped
+        stateLock.unlock()
+        if cancelledAfterHandler { return }
+
         let http = HTTPURLResponse(
             url: url,
             statusCode: spec.statusCode,
@@ -93,16 +105,24 @@ private final class V27MockURLProtocol: URLProtocol, @unchecked Sendable {
             headerFields: spec.headers
         )!
         client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: spec.body)
+        if !spec.body.isEmpty {
+            client?.urlProtocol(self, didLoad: spec.body)
+        }
         client?.urlProtocolDidFinishLoading(self)
     }
 
-    override func stopLoading() {}
+    override func stopLoading() {
+        stateLock.lock()
+        isStopped = true
+        stateLock.unlock()
+    }
 }
 
 private func makeV27MockSession() -> URLSession {
     let cfg = URLSessionConfiguration.ephemeral
     cfg.protocolClasses = [V27MockURLProtocol.self]
+    cfg.timeoutIntervalForRequest = 10
+    cfg.timeoutIntervalForResource = 20
     return URLSession(configuration: cfg)
 }
 
@@ -116,8 +136,16 @@ private func makeV27IsolatedStorage() throws -> (IOSStorageManager, URL) {
 
 final class V27ArtworkScrapeNavBarAndTmdbTests: XCTestCase {
 
+    override func setUp() {
+        super.setUp()
+        V27MockURLProtocol.setHandler(nil)
+        TmdbNetworkCoordinator.shared.clearMirrorOverrides()
+        TmdbNetworkCoordinator.shared.resetCircuitBreakers()
+    }
+
     override func tearDown() {
         V27MockURLProtocol.setHandler(nil)
+        TmdbNetworkCoordinator.shared.clearMirrorOverrides()
         TmdbNetworkCoordinator.shared.resetCircuitBreakers()
         super.tearDown()
     }
@@ -398,6 +426,7 @@ final class V27ArtworkScrapeNavBarAndTmdbTests: XCTestCase {
         }
 
         let session = makeV27MockSession()
+        defer { session.invalidateAndCancel() }
         let fallbackData = await TmdbNetworkCoordinator.shared.fetchApiData(
             urlString: "https://api.themoviedb.org/3/configuration?api_key=v27_test_api_key",
             session: session,
@@ -440,6 +469,8 @@ final class V27ArtworkScrapeNavBarAndTmdbTests: XCTestCase {
     // MARK: - 5. Manual Scrape Candidates (TMDB + Douban subject_suggest) & ClearLogo Hydration ("疾风劲草")
 
     func test05_ManualScrapeTmdbDoubanCandidatesAndHydrationWithClearLogo() async throws {
+        TmdbNetworkCoordinator.shared.setMirrorOverrides(apiMirror: "", imageMirror: "")
+        defer { TmdbNetworkCoordinator.shared.clearMirrorOverrides() }
         TmdbNetworkCoordinator.shared.resetCircuitBreakers()
         TmdbNetworkCoordinator.shared.invalidateSharedImagesCache(titles: ["疾风劲草", "Against the Wind"])
 
@@ -539,6 +570,7 @@ final class V27ArtworkScrapeNavBarAndTmdbTests: XCTestCase {
         }
 
         let session = makeV27MockSession()
+        defer { session.invalidateAndCancel() }
         let candidates = await EpisodeScraperService.fetchSeriesCandidates(
             title: "疾风劲草",
             year: "2026",

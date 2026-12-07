@@ -1438,106 +1438,6 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             var pendingSecondaryTasks = 0
             var sawClientStatus = false
 
-            func spawnSecondaryFallbackIfAllowed() {
-                guard !secondaryStarted else { return }
-                let elapsed = CFAbsoluteTimeGetCurrent() - directStart
-                let remainingOverrideBudget = effectiveOverride.map { $0 - elapsed }
-                let hasOverrideBudget = remainingOverrideBudget.map { $0 >= 0.2 } ?? true
-                guard hasOverrideBudget else { return }
-
-                let canUseDoh = canUseDohBase
-                let canTryBackupApi = (directHost == TmdbHostKind.api.officialHost)
-                let backupUrl: URL? = canTryBackupApi ? Self.makeBackupApiUrl(from: directUrl) : nil
-                guard canUseDoh || backupUrl != nil else { return }
-
-                secondaryStarted = true
-                let baseBackupTimeout = useElevatedTimeout
-                    ? Self.directProbeTimeoutSeconds
-                    : Self.noVpnDirectProbeTimeoutSeconds
-                let baseDohTimeout = useElevatedTimeout
-                    ? Self.dohFallbackTimeoutSeconds
-                    : Self.noVpnDirectProbeTimeoutSeconds
-                let backupTimeout = remainingOverrideBudget.map { max(0.2, min(baseBackupTimeout, $0)) }
-                    ?? baseBackupTimeout
-                let dohTimeout = remainingOverrideBudget.map { max(0.2, min(baseDohTimeout, $0)) }
-                    ?? baseDohTimeout
-
-                if canUseDoh && !directHost.isEmpty {
-                    pendingSecondaryTasks += 1
-                    group.addTask { [self] in
-                        guard let (fallbackData, fallbackHttp) = await self.fetchViaDohFallback(
-                            request: directRequest,
-                            host: directHost,
-                            connectTimeoutSeconds: dohTimeout
-                        ) else {
-                            return .secondary(ApiFallbackOutcome(data: nil, sawReachableClientStatus: false))
-                        }
-                        if (200...299).contains(fallbackHttp.statusCode) {
-                            return .secondary(ApiFallbackOutcome(data: fallbackData, sawReachableClientStatus: false))
-                        }
-                        return .secondary(ApiFallbackOutcome(
-                            data: nil,
-                            sawReachableClientStatus: Self.isReachableHttpClientStatus(fallbackHttp.statusCode)
-                        ))
-                    }
-                }
-
-                if let backupUrl = backupUrl {
-                    pendingSecondaryTasks += 1
-                    group.addTask { [self] in
-                        var backupReq = URLRequest(
-                            url: backupUrl,
-                            cachePolicy: .reloadIgnoringLocalCacheData,
-                            timeoutInterval: backupTimeout
-                        )
-                        backupReq.httpMethod = "GET"
-                        backupReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
-                        backupReq.setValue("application/json", forHTTPHeaderField: "Accept")
-                        if !bearerForBackup.isEmpty {
-                            backupReq.setValue("Bearer \(bearerForBackup)", forHTTPHeaderField: "Authorization")
-                        }
-
-                        do {
-                            let (backupData, backupResp) = try await Self.performTimedRequest(
-                                backupReq,
-                                session: session,
-                                timeoutSeconds: backupTimeout
-                            )
-                            if let http = backupResp as? HTTPURLResponse {
-                                if (200...299).contains(http.statusCode) {
-                                    return .secondary(ApiFallbackOutcome(data: backupData, sawReachableClientStatus: false))
-                                }
-                                return .secondary(ApiFallbackOutcome(
-                                    data: nil,
-                                    sawReachableClientStatus: Self.isReachableHttpClientStatus(http.statusCode)
-                                ))
-                            }
-                            return .secondary(ApiFallbackOutcome(data: nil, sawReachableClientStatus: false))
-                        } catch is CancellationError {
-                            return .secondary(ApiFallbackOutcome(data: nil, sawReachableClientStatus: false))
-                        } catch {
-                            guard !Task.isCancelled, canUseDoh else {
-                                return .secondary(ApiFallbackOutcome(data: nil, sawReachableClientStatus: false))
-                            }
-                            guard let (dohBackupData, dohBackupHttp) = await self.fetchViaDohFallback(
-                                request: backupReq,
-                                host: Self.officialApiBackupHost,
-                                connectTimeoutSeconds: dohTimeout
-                            ) else {
-                                return .secondary(ApiFallbackOutcome(data: nil, sawReachableClientStatus: false))
-                            }
-                            if (200...299).contains(dohBackupHttp.statusCode) {
-                                return .secondary(ApiFallbackOutcome(data: dohBackupData, sawReachableClientStatus: false))
-                            }
-                            return .secondary(ApiFallbackOutcome(
-                                data: nil,
-                                sawReachableClientStatus: Self.isReachableHttpClientStatus(dohBackupHttp.statusCode)
-                            ))
-                        }
-                    }
-                }
-            }
-
             while let event = await group.next() {
                 switch event {
                 case .primarySuccess(let data):
@@ -1555,16 +1455,46 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 case .primaryTransportFailure(let eligible):
                     primaryFinished = true
                     primaryFailedTransport = true
-                    if eligible {
-                        spawnSecondaryFallbackIfAllowed()
+                    if eligible && !secondaryStarted {
+                        let added = self.enqueueApiSecondaryFallback(
+                            into: &group,
+                            directRequest: directRequest,
+                            directUrl: directUrl,
+                            directHost: directHost,
+                            directStart: directStart,
+                            effectiveOverride: effectiveOverride,
+                            canUseDohBase: canUseDohBase,
+                            useElevatedTimeout: useElevatedTimeout,
+                            bearerForBackup: bearerForBackup,
+                            session: session
+                        )
+                        if added > 0 {
+                            secondaryStarted = true
+                            pendingSecondaryTasks += added
+                        }
                     }
                     if pendingSecondaryTasks == 0 {
                         group.cancelAll()
                         return sawClientStatus ? .reachableClient : .transportFailed
                     }
                 case .hedgeTriggered:
-                    if !primaryFinished {
-                        spawnSecondaryFallbackIfAllowed()
+                    if !primaryFinished && !secondaryStarted {
+                        let added = self.enqueueApiSecondaryFallback(
+                            into: &group,
+                            directRequest: directRequest,
+                            directUrl: directUrl,
+                            directHost: directHost,
+                            directStart: directStart,
+                            effectiveOverride: effectiveOverride,
+                            canUseDohBase: canUseDohBase,
+                            useElevatedTimeout: useElevatedTimeout,
+                            bearerForBackup: bearerForBackup,
+                            session: session
+                        )
+                        if added > 0 {
+                            secondaryStarted = true
+                            pendingSecondaryTasks += added
+                        }
                     }
                 case .secondary(let outcome):
                     pendingSecondaryTasks = max(0, pendingSecondaryTasks - 1)
@@ -1603,6 +1533,117 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             }
             return nil
         }
+    }
+
+    private func enqueueApiSecondaryFallback(
+        into group: inout TaskGroup<ApiRaceEvent>,
+        directRequest: URLRequest,
+        directUrl: URL,
+        directHost: String,
+        directStart: CFAbsoluteTime,
+        effectiveOverride: TimeInterval?,
+        canUseDohBase: Bool,
+        useElevatedTimeout: Bool,
+        bearerForBackup: String,
+        session: URLSession
+    ) -> Int {
+        let elapsed = CFAbsoluteTimeGetCurrent() - directStart
+        let remainingOverrideBudget = effectiveOverride.map { $0 - elapsed }
+        let hasOverrideBudget = remainingOverrideBudget.map { $0 >= 0.2 } ?? true
+        guard hasOverrideBudget else { return 0 }
+
+        let canUseDoh = canUseDohBase
+        let canTryBackupApi = (directHost == TmdbHostKind.api.officialHost)
+        let backupUrl: URL? = canTryBackupApi ? Self.makeBackupApiUrl(from: directUrl) : nil
+        guard canUseDoh || backupUrl != nil else { return 0 }
+
+        let baseBackupTimeout = useElevatedTimeout
+            ? Self.directProbeTimeoutSeconds
+            : Self.noVpnDirectProbeTimeoutSeconds
+        let baseDohTimeout = useElevatedTimeout
+            ? Self.dohFallbackTimeoutSeconds
+            : Self.noVpnDirectProbeTimeoutSeconds
+        let backupTimeout = remainingOverrideBudget.map { max(0.2, min(baseBackupTimeout, $0)) }
+            ?? baseBackupTimeout
+        let dohTimeout = remainingOverrideBudget.map { max(0.2, min(baseDohTimeout, $0)) }
+            ?? baseDohTimeout
+
+        var addedCount = 0
+        if canUseDoh && !directHost.isEmpty {
+            addedCount += 1
+            group.addTask { [self] in
+                guard let (fallbackData, fallbackHttp) = await self.fetchViaDohFallback(
+                    request: directRequest,
+                    host: directHost,
+                    connectTimeoutSeconds: dohTimeout
+                ) else {
+                    return .secondary(ApiFallbackOutcome(data: nil, sawReachableClientStatus: false))
+                }
+                if (200...299).contains(fallbackHttp.statusCode) {
+                    return .secondary(ApiFallbackOutcome(data: fallbackData, sawReachableClientStatus: false))
+                }
+                return .secondary(ApiFallbackOutcome(
+                    data: nil,
+                    sawReachableClientStatus: Self.isReachableHttpClientStatus(fallbackHttp.statusCode)
+                ))
+            }
+        }
+
+        if let backupUrl = backupUrl {
+            addedCount += 1
+            group.addTask { [self] in
+                var backupReq = URLRequest(
+                    url: backupUrl,
+                    cachePolicy: .reloadIgnoringLocalCacheData,
+                    timeoutInterval: backupTimeout
+                )
+                backupReq.httpMethod = "GET"
+                backupReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+                backupReq.setValue("application/json", forHTTPHeaderField: "Accept")
+                if !bearerForBackup.isEmpty {
+                    backupReq.setValue("Bearer \(bearerForBackup)", forHTTPHeaderField: "Authorization")
+                }
+
+                do {
+                    let (backupData, backupResp) = try await Self.performTimedRequest(
+                        backupReq,
+                        session: session,
+                        timeoutSeconds: backupTimeout
+                    )
+                    if let http = backupResp as? HTTPURLResponse {
+                        if (200...299).contains(http.statusCode) {
+                            return .secondary(ApiFallbackOutcome(data: backupData, sawReachableClientStatus: false))
+                        }
+                        return .secondary(ApiFallbackOutcome(
+                            data: nil,
+                            sawReachableClientStatus: Self.isReachableHttpClientStatus(http.statusCode)
+                        ))
+                    }
+                    return .secondary(ApiFallbackOutcome(data: nil, sawReachableClientStatus: false))
+                } catch is CancellationError {
+                    return .secondary(ApiFallbackOutcome(data: nil, sawReachableClientStatus: false))
+                } catch {
+                    guard !Task.isCancelled, canUseDoh else {
+                        return .secondary(ApiFallbackOutcome(data: nil, sawReachableClientStatus: false))
+                    }
+                    guard let (dohBackupData, dohBackupHttp) = await self.fetchViaDohFallback(
+                        request: backupReq,
+                        host: Self.officialApiBackupHost,
+                        connectTimeoutSeconds: dohTimeout
+                    ) else {
+                        return .secondary(ApiFallbackOutcome(data: nil, sawReachableClientStatus: false))
+                    }
+                    if (200...299).contains(dohBackupHttp.statusCode) {
+                        return .secondary(ApiFallbackOutcome(data: dohBackupData, sawReachableClientStatus: false))
+                    }
+                    return .secondary(ApiFallbackOutcome(
+                        data: nil,
+                        sawReachableClientStatus: Self.isReachableHttpClientStatus(dohBackupHttp.statusCode)
+                    ))
+                }
+            }
+        }
+        return addedCount
     }
 
     /// Rewrites a custom TMDB image mirror URL back to the official `https://image.tmdb.org/t/p/<size>/...`
@@ -1796,111 +1837,6 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 var pendingSecondaryTasks = 0
                 var sawClientStatus = false
 
-                func spawnSecondaryImageFallbackIfAllowed() {
-                    guard !secondaryStarted else { return }
-                    let elapsed = CFAbsoluteTimeGetCurrent() - directStart
-                    let remainingOverrideBudget = effectiveOverride.map { $0 - elapsed }
-                    let hasOverrideBudget = remainingOverrideBudget.map { $0 >= 0.2 } ?? true
-                    guard hasOverrideBudget else { return }
-
-                    let canUseDoh = canUseDohBase
-                    let backupImageUrl = Self.makeBackupImageUrl(from: officialUrl)
-                    guard canUseDoh || backupImageUrl != nil else { return }
-
-                    secondaryStarted = true
-                    let baseBackupTimeout: TimeInterval = useElevatedTimeout
-                        ? Self.directProbeTimeoutSeconds
-                        : Self.noVpnDirectProbeTimeoutSeconds
-                    let baseDohTimeout: TimeInterval = useElevatedTimeout
-                        ? Self.dohFallbackTimeoutSeconds
-                        : Self.noVpnDirectProbeTimeoutSeconds
-                    let backupTimeout: TimeInterval = remainingOverrideBudget.map { max(0.2, min(baseBackupTimeout, $0)) }
-                        ?? baseBackupTimeout
-                    let dohTimeout: TimeInterval = remainingOverrideBudget.map { max(0.2, min(baseDohTimeout, $0)) }
-                        ?? baseDohTimeout
-
-                    if canUseDoh {
-                        pendingSecondaryTasks += 1
-                        group.addTask { [self] in
-                            guard let (fallbackData, fallbackHttp) = await self.fetchViaDohFallback(
-                                request: directRequest,
-                                host: TmdbHostKind.image.officialHost,
-                                connectTimeoutSeconds: dohTimeout
-                            ) else {
-                                return .secondary(ImageFallbackOutcome(response: nil, sawReachableClientStatus: false))
-                            }
-                            if (200...299).contains(fallbackHttp.statusCode), !fallbackData.isEmpty {
-                                return .secondary(ImageFallbackOutcome(
-                                    response: (fallbackData, fallbackHttp as URLResponse),
-                                    sawReachableClientStatus: false
-                                ))
-                            }
-                            return .secondary(ImageFallbackOutcome(
-                                response: nil,
-                                sawReachableClientStatus: Self.isReachableHttpClientStatus(fallbackHttp.statusCode)
-                            ))
-                        }
-                    }
-
-                    if let backupImageUrl = backupImageUrl {
-                        pendingSecondaryTasks += 1
-                        group.addTask { [self] in
-                            var backupReq = URLRequest(
-                                url: backupImageUrl,
-                                cachePolicy: .reloadIgnoringLocalCacheData,
-                                timeoutInterval: backupTimeout
-                            )
-                            backupReq.httpMethod = "GET"
-                            backupReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
-                            backupReq.setValue("image/png,image/webp,image/*;q=0.8", forHTTPHeaderField: "Accept")
-
-                            do {
-                                let (backupData, backupResp) = try await Self.performTimedRequest(
-                                    backupReq,
-                                    session: session,
-                                    timeoutSeconds: backupTimeout
-                                )
-                                if let http = backupResp as? HTTPURLResponse {
-                                    if (200...299).contains(http.statusCode), !backupData.isEmpty {
-                                        return .secondary(ImageFallbackOutcome(
-                                            response: (backupData, backupResp),
-                                            sawReachableClientStatus: false
-                                        ))
-                                    }
-                                    return .secondary(ImageFallbackOutcome(
-                                        response: nil,
-                                        sawReachableClientStatus: Self.isReachableHttpClientStatus(http.statusCode)
-                                    ))
-                                }
-                                return .secondary(ImageFallbackOutcome(response: nil, sawReachableClientStatus: false))
-                            } catch is CancellationError {
-                                return .secondary(ImageFallbackOutcome(response: nil, sawReachableClientStatus: false))
-                            } catch {
-                                guard !Task.isCancelled, canUseDoh else {
-                                    return .secondary(ImageFallbackOutcome(response: nil, sawReachableClientStatus: false))
-                                }
-                                guard let (dohData, dohHttp) = await self.fetchViaDohFallback(
-                                    request: backupReq,
-                                    host: Self.officialImageBackupHost,
-                                    connectTimeoutSeconds: dohTimeout
-                                ) else {
-                                    return .secondary(ImageFallbackOutcome(response: nil, sawReachableClientStatus: false))
-                                }
-                                if (200...299).contains(dohHttp.statusCode), !dohData.isEmpty {
-                                    return .secondary(ImageFallbackOutcome(
-                                        response: (dohData, dohHttp as URLResponse),
-                                        sawReachableClientStatus: false
-                                    ))
-                                }
-                                return .secondary(ImageFallbackOutcome(
-                                    response: nil,
-                                    sawReachableClientStatus: Self.isReachableHttpClientStatus(dohHttp.statusCode)
-                                ))
-                            }
-                        }
-                    }
-                }
-
                 while let event = await group.next() {
                     switch event {
                     case .primarySuccess(let data, let resp):
@@ -1918,16 +1854,42 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                     case .primaryTransportFailure(let eligible):
                         primaryFinished = true
                         primaryFailedTransport = true
-                        if eligible {
-                            spawnSecondaryImageFallbackIfAllowed()
+                        if eligible && !secondaryStarted {
+                            let added = self.enqueueImageSecondaryFallback(
+                                into: &group,
+                                directRequest: directRequest,
+                                officialUrl: officialUrl,
+                                directStart: directStart,
+                                effectiveOverride: effectiveOverride,
+                                canUseDohBase: canUseDohBase,
+                                useElevatedTimeout: useElevatedTimeout,
+                                session: session
+                            )
+                            if added > 0 {
+                                secondaryStarted = true
+                                pendingSecondaryTasks += added
+                            }
                         }
                         if pendingSecondaryTasks == 0 {
                             group.cancelAll()
                             return sawClientStatus ? .reachableClient : .transportFailed
                         }
                     case .hedgeTriggered:
-                        if !primaryFinished {
-                            spawnSecondaryImageFallbackIfAllowed()
+                        if !primaryFinished && !secondaryStarted {
+                            let added = self.enqueueImageSecondaryFallback(
+                                into: &group,
+                                directRequest: directRequest,
+                                officialUrl: officialUrl,
+                                directStart: directStart,
+                                effectiveOverride: effectiveOverride,
+                                canUseDohBase: canUseDohBase,
+                                useElevatedTimeout: useElevatedTimeout,
+                                session: session
+                            )
+                            if added > 0 {
+                                secondaryStarted = true
+                                pendingSecondaryTasks += added
+                            }
                         }
                     case .secondary(let outcome):
                         pendingSecondaryTasks = max(0, pendingSecondaryTasks - 1)
@@ -1983,6 +1945,120 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             return nil
         }
         return nil
+    }
+
+    private func enqueueImageSecondaryFallback(
+        into group: inout TaskGroup<ImageRaceEvent>,
+        directRequest: URLRequest,
+        officialUrl: URL,
+        directStart: CFAbsoluteTime,
+        effectiveOverride: TimeInterval?,
+        canUseDohBase: Bool,
+        useElevatedTimeout: Bool,
+        session: URLSession
+    ) -> Int {
+        let elapsed = CFAbsoluteTimeGetCurrent() - directStart
+        let remainingOverrideBudget = effectiveOverride.map { $0 - elapsed }
+        let hasOverrideBudget = remainingOverrideBudget.map { $0 >= 0.2 } ?? true
+        guard hasOverrideBudget else { return 0 }
+
+        let canUseDoh = canUseDohBase
+        let backupImageUrl = Self.makeBackupImageUrl(from: officialUrl)
+        guard canUseDoh || backupImageUrl != nil else { return 0 }
+
+        let baseBackupTimeout: TimeInterval = useElevatedTimeout
+            ? Self.directProbeTimeoutSeconds
+            : Self.noVpnDirectProbeTimeoutSeconds
+        let baseDohTimeout: TimeInterval = useElevatedTimeout
+            ? Self.dohFallbackTimeoutSeconds
+            : Self.noVpnDirectProbeTimeoutSeconds
+        let backupTimeout: TimeInterval = remainingOverrideBudget.map { max(0.2, min(baseBackupTimeout, $0)) }
+            ?? baseBackupTimeout
+        let dohTimeout: TimeInterval = remainingOverrideBudget.map { max(0.2, min(baseDohTimeout, $0)) }
+            ?? baseDohTimeout
+
+        var addedCount = 0
+        if canUseDoh {
+            addedCount += 1
+            group.addTask { [self] in
+                guard let (fallbackData, fallbackHttp) = await self.fetchViaDohFallback(
+                    request: directRequest,
+                    host: TmdbHostKind.image.officialHost,
+                    connectTimeoutSeconds: dohTimeout
+                ) else {
+                    return .secondary(ImageFallbackOutcome(response: nil, sawReachableClientStatus: false))
+                }
+                if (200...299).contains(fallbackHttp.statusCode), !fallbackData.isEmpty {
+                    return .secondary(ImageFallbackOutcome(
+                        response: (fallbackData, fallbackHttp as URLResponse),
+                        sawReachableClientStatus: false
+                    ))
+                }
+                return .secondary(ImageFallbackOutcome(
+                    response: nil,
+                    sawReachableClientStatus: Self.isReachableHttpClientStatus(fallbackHttp.statusCode)
+                ))
+            }
+        }
+
+        if let backupImageUrl = backupImageUrl {
+            addedCount += 1
+            group.addTask { [self] in
+                var backupReq = URLRequest(
+                    url: backupImageUrl,
+                    cachePolicy: .reloadIgnoringLocalCacheData,
+                    timeoutInterval: backupTimeout
+                )
+                backupReq.httpMethod = "GET"
+                backupReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+                backupReq.setValue("image/png,image/webp,image/*;q=0.8", forHTTPHeaderField: "Accept")
+
+                do {
+                    let (backupData, backupResp) = try await Self.performTimedRequest(
+                        backupReq,
+                        session: session,
+                        timeoutSeconds: backupTimeout
+                    )
+                    if let http = backupResp as? HTTPURLResponse {
+                        if (200...299).contains(http.statusCode), !backupData.isEmpty {
+                            return .secondary(ImageFallbackOutcome(
+                                response: (backupData, backupResp),
+                                sawReachableClientStatus: false
+                            ))
+                        }
+                        return .secondary(ImageFallbackOutcome(
+                            response: nil,
+                            sawReachableClientStatus: Self.isReachableHttpClientStatus(http.statusCode)
+                        ))
+                    }
+                    return .secondary(ImageFallbackOutcome(response: nil, sawReachableClientStatus: false))
+                } catch is CancellationError {
+                    return .secondary(ImageFallbackOutcome(response: nil, sawReachableClientStatus: false))
+                } catch {
+                    guard !Task.isCancelled, canUseDoh else {
+                        return .secondary(ImageFallbackOutcome(response: nil, sawReachableClientStatus: false))
+                    }
+                    guard let (dohData, dohHttp) = await self.fetchViaDohFallback(
+                        request: backupReq,
+                        host: Self.officialImageBackupHost,
+                        connectTimeoutSeconds: dohTimeout
+                    ) else {
+                        return .secondary(ImageFallbackOutcome(response: nil, sawReachableClientStatus: false))
+                    }
+                    if (200...299).contains(dohHttp.statusCode), !dohData.isEmpty {
+                        return .secondary(ImageFallbackOutcome(
+                            response: (dohData, dohHttp as URLResponse),
+                            sawReachableClientStatus: false
+                        ))
+                    }
+                    return .secondary(ImageFallbackOutcome(
+                        response: nil,
+                        sawReachableClientStatus: Self.isReachableHttpClientStatus(dohHttp.statusCode)
+                    ))
+                }
+            }
+        }
+        return addedCount
     }
 
     // MARK: - Manual Scrape Multi-Search, Direct ID Hydration & Connectivity Diagnostic
@@ -2790,19 +2866,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             }
         }
 
-        let sharedEntry: CoalescedTaskEntry<Data>
-        let shouldStart: Bool
-        lock.lock()
-        if let existing = inFlightImagesTasks[cacheKey], existing.tryJoin() {
-            sharedEntry = existing
-            shouldStart = false
-        } else {
-            let newEntry = CoalescedTaskEntry<Data>()
-            inFlightImagesTasks[cacheKey] = newEntry
-            sharedEntry = newEntry
-            shouldStart = true
-        }
-        lock.unlock()
+        let (sharedEntry, shouldStart) = acquireOrJoinInFlightImagesEntry(forKey: cacheKey)
 
         if shouldStart {
             sharedEntry.start { [weak self] in
@@ -2840,6 +2904,17 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         }
         guard !Task.isCancelled, let data = resolvedData else { return nil }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    private func acquireOrJoinInFlightImagesEntry(forKey cacheKey: String) -> (CoalescedTaskEntry<Data>, Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let existing = inFlightImagesTasks[cacheKey], existing.tryJoin() {
+            return (existing, false)
+        }
+        let newEntry = CoalescedTaskEntry<Data>()
+        inFlightImagesTasks[cacheKey] = newEntry
+        return (newEntry, true)
     }
 
     private static func remainingTimeoutSeconds(until deadline: CFAbsoluteTime?) -> TimeInterval? {
@@ -2895,19 +2970,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             return (try? JSONSerialization.jsonObject(with: cachedData)) as? [String: Any]
         }
 
-        let sharedEntry: CoalescedTaskEntry<Data>
-        let shouldStart: Bool
-        lock.lock()
-        if let existing = inFlightImagesTasks[cacheKey], existing.tryJoin() {
-            sharedEntry = existing
-            shouldStart = false
-        } else {
-            let newEntry = CoalescedTaskEntry<Data>()
-            inFlightImagesTasks[cacheKey] = newEntry
-            sharedEntry = newEntry
-            shouldStart = true
-        }
-        lock.unlock()
+        let (sharedEntry, shouldStart) = acquireOrJoinInFlightImagesEntry(forKey: cacheKey)
 
         if shouldStart {
             sharedEntry.start { [weak self] in

@@ -640,7 +640,7 @@ final class V5ArchitectureAndRoutingTests: XCTestCase {
                                 "vod_play_url": "正片$https://cdn.marco.test/fast_win/earth2.m3u8",
                             ]],
                         ],
-                        delaySeconds: 0.03
+                        delaySeconds: 0.01
                     )
                 }
                 return V5MockHttpReply.json(
@@ -654,7 +654,7 @@ final class V5ArchitectureAndRoutingTests: XCTestCase {
                             "vod_remarks": "4K",
                         ]],
                     ],
-                    delaySeconds: 0.03
+                    delaySeconds: 0.01
                 )
             }
             if host == "second.cms.test" {
@@ -671,7 +671,7 @@ final class V5ArchitectureAndRoutingTests: XCTestCase {
                                 "vod_play_url": "正片$https://cdn.marco.test/second/earth2.m3u8",
                             ]],
                         ],
-                        delaySeconds: 0.03
+                        delaySeconds: 0.14
                     )
                 }
                 return V5MockHttpReply.json(
@@ -685,7 +685,7 @@ final class V5ArchitectureAndRoutingTests: XCTestCase {
                             "vod_remarks": "1080P",
                         ]],
                     ],
-                    delaySeconds: 0.14
+                    delaySeconds: 0.24
                 )
             }
             if host == "empty.cms.test" {
