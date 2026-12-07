@@ -978,9 +978,8 @@ public enum EpisodeScraperService {
             )
             let probeOverride = SeriesScrapeOverride(
                 matchedTitle: base.title,
-                matchedYear: base.year,
                 originalTitle: resolvedOriginalTitle,
-                mediaBadge: base.mediaBadge
+                matchedYear: base.year
             )
             if let rescued = await StylizedTitleLogoService.shared.resolveLogo(
                 for: probeVideo,
@@ -1116,9 +1115,8 @@ public enum EpisodeScraperService {
             )
             let probeOverride = SeriesScrapeOverride(
                 matchedTitle: title,
-                matchedYear: year,
                 originalTitle: originalTitle,
-                mediaBadge: fallbackMediaBadge
+                matchedYear: year
             )
             if let rescued = await StylizedTitleLogoService.shared.resolveLogo(
                 for: probeVideo,
