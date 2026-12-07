@@ -653,17 +653,55 @@ public enum EpisodeScraperService {
         let activeSession = session ?? sharedDefaultSession
         let trimmedYear = year.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        async let tmdb = fetchTmdbSeriesCandidates(
-            query: cleaned,
-            year: trimmedYear,
-            tmdbApiKey: tmdbApiKey,
-            session: activeSession
-        )
-        async let douban = fetchDoubanCandidates(query: cleaned, session: activeSession)
-        async let bilibili = fetchBilibiliCandidates(query: cleaned, session: activeSession)
-        async let bangumi = fetchBangumiCandidates(query: cleaned, session: activeSession)
+        enum CandidateBatch: Sendable {
+            case tmdb([SeriesMetadataCandidate])
+            case douban([SeriesMetadataCandidate])
+            case bilibili([SeriesMetadataCandidate])
+            case bangumi([SeriesMetadataCandidate])
+        }
 
-        let combined = await tmdb + douban + bilibili + bangumi
+        let (tmdbList, doubanList, bilibiliList, bangumiList): (
+            [SeriesMetadataCandidate],
+            [SeriesMetadataCandidate],
+            [SeriesMetadataCandidate],
+            [SeriesMetadataCandidate]
+        ) = await withTaskGroup(of: CandidateBatch.self) { group in
+            group.addTask {
+                .tmdb(
+                    await fetchTmdbSeriesCandidates(
+                        query: cleaned,
+                        year: trimmedYear,
+                        tmdbApiKey: tmdbApiKey,
+                        session: activeSession
+                    )
+                )
+            }
+            group.addTask {
+                .douban(await fetchDoubanCandidates(query: cleaned, session: activeSession))
+            }
+            group.addTask {
+                .bilibili(await fetchBilibiliCandidates(query: cleaned, session: activeSession))
+            }
+            group.addTask {
+                .bangumi(await fetchBangumiCandidates(query: cleaned, session: activeSession))
+            }
+
+            var tmdbRes: [SeriesMetadataCandidate] = []
+            var doubanRes: [SeriesMetadataCandidate] = []
+            var bilibiliRes: [SeriesMetadataCandidate] = []
+            var bangumiRes: [SeriesMetadataCandidate] = []
+            for await batch in group {
+                switch batch {
+                case .tmdb(let items): tmdbRes = items
+                case .douban(let items): doubanRes = items
+                case .bilibili(let items): bilibiliRes = items
+                case .bangumi(let items): bangumiRes = items
+                }
+            }
+            return (tmdbRes, doubanRes, bilibiliRes, bangumiRes)
+        }
+
+        let combined = tmdbList + doubanList + bilibiliList + bangumiList
         guard !trimmedYear.isEmpty else { return combined }
         return combined.sorted { lhs, rhs in
             let lhsMatch = lhs.year == trimmedYear ? 1 : 0
@@ -758,20 +796,44 @@ public enum EpisodeScraperService {
         guard cleanProvider == "douban" else { return nil }
         let bidCookie = "bid=\(randomBid())"
 
-        async let detailTask = fetchDoubanSubjectDetail(
-            subjectId: cleanId,
-            kind: normalizedKind,
-            bidCookie: bidCookie,
-            session: activeSession
-        )
-        async let backdropTask = fetchDoubanWideStill(
-            subjectId: cleanId,
-            kind: normalizedKind,
-            bidCookie: bidCookie,
-            session: activeSession
-        )
+        enum DoubanHydratePart: Sendable {
+            case detail(SeriesMetadataCandidate?)
+            case backdrop(String?)
+        }
 
-        let (detail, backdrop) = await (detailTask, backdropTask)
+        let (detail, backdrop): (SeriesMetadataCandidate?, String?) = await withTaskGroup(
+            of: DoubanHydratePart.self
+        ) { group in
+            group.addTask {
+                .detail(
+                    await fetchDoubanSubjectDetail(
+                        subjectId: cleanId,
+                        kind: normalizedKind,
+                        bidCookie: bidCookie,
+                        session: activeSession
+                    )
+                )
+            }
+            group.addTask {
+                .backdrop(
+                    await fetchDoubanWideStill(
+                        subjectId: cleanId,
+                        kind: normalizedKind,
+                        bidCookie: bidCookie,
+                        session: activeSession
+                    )
+                )
+            }
+            var detailRes: SeriesMetadataCandidate?
+            var backdropRes: String?
+            for await part in group {
+                switch part {
+                case .detail(let val): detailRes = val
+                case .backdrop(let val): backdropRes = val
+                }
+            }
+            return (detailRes, backdropRes)
+        }
         guard let detail = detail else {
             if let backdrop = backdrop, !backdrop.isEmpty {
                 return SeriesMetadataCandidate(
@@ -1030,23 +1092,52 @@ public enum EpisodeScraperService {
         tmdbApiKey: String,
         session: URLSession
     ) async -> SeriesMetadataCandidate? {
-        let coordinator = TmdbNetworkCoordinator.shared
-        async let detailTask = coordinator.fetchDetailSummaryByTmdbId(
-            mediaType: mediaType,
-            tmdbId: tmdbId,
-            apiKey: tmdbApiKey,
-            session: session,
-            overrideTimeoutSeconds: 4.5
-        )
-        async let imagesTask = coordinator.fetchImagesJsonByTmdbId(
-            mediaType: mediaType,
-            tmdbId: tmdbId,
-            apiKey: tmdbApiKey,
-            session: session,
-            overrideTimeoutSeconds: 5.0
-        )
+        struct SendableJsonBox: @unchecked Sendable {
+            let dict: [String: Any]?
+        }
+        enum TmdbHydratePart: Sendable {
+            case detail(TmdbDetailSummary?)
+            case images(SendableJsonBox)
+        }
 
-        let (detail, imagesRootRaw) = await (detailTask, imagesTask)
+        let coordinator = TmdbNetworkCoordinator.shared
+        let (detail, imagesRootRaw): (TmdbDetailSummary?, [String: Any]?) = await withTaskGroup(
+            of: TmdbHydratePart.self
+        ) { group in
+            group.addTask {
+                .detail(
+                    await coordinator.fetchDetailSummaryByTmdbId(
+                        mediaType: mediaType,
+                        tmdbId: tmdbId,
+                        apiKey: tmdbApiKey,
+                        session: session,
+                        overrideTimeoutSeconds: 4.5
+                    )
+                )
+            }
+            group.addTask {
+                .images(
+                    SendableJsonBox(
+                        dict: await coordinator.fetchImagesJsonByTmdbId(
+                            mediaType: mediaType,
+                            tmdbId: tmdbId,
+                            apiKey: tmdbApiKey,
+                            session: session,
+                            overrideTimeoutSeconds: 5.0
+                        )
+                    )
+                )
+            }
+            var detailRes: TmdbDetailSummary?
+            var imagesRes: [String: Any]?
+            for await part in group {
+                switch part {
+                case .detail(let val): detailRes = val
+                case .images(let box): imagesRes = box.dict
+                }
+            }
+            return (detailRes, imagesRes)
+        }
         let title = (detail?.title.isEmpty == false ? detail!.title : fallbackTitle)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let originalTitle = (detail?.originalTitle.isEmpty == false ? detail!.originalTitle : fallbackOriginalTitle)
