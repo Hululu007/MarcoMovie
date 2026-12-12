@@ -4787,7 +4787,7 @@ final class SourcePicker {
                                             Cms.Config selected =
                                                     Cms.parseConfig(
                                                             SourceController.fetchImport(a, url),
-                                                            url);
+                                                            SourceController.importOrigin(url));
                                             if (a.isTvDevice()
                                                     && !a.privateMode
                                                     && a.multiSourceStore != null
@@ -4831,7 +4831,7 @@ final class SourcePicker {
                                                                     0,
                                                                     "已切换子仓库："
                                                                             + rowObj.optString(
-                                                                                    "name", url));
+                                                                                    "name", "子仓库"));
                                                         });
                                                 return;
                                             }

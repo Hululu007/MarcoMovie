@@ -1682,7 +1682,7 @@ final class SourcePicker {
                                             Cms.Config selected =
                                                     Cms.parseConfig(
                                                             SourceController.fetchImport(a, url),
-                                                            url);
+                                                            SourceController.importOrigin(url));
                                             String combined =
                                                     com.pilipala.source.Warehouse.retainDirectory(
                                                             selected.raw,
@@ -3798,7 +3798,9 @@ final class SourcePicker {
                 () -> {
                     try {
                         Cms.Config selected =
-                                Cms.parseConfig(SourceController.fetchImport(a, url), url);
+                                Cms.parseConfig(
+                                        SourceController.fetchImport(a, url),
+                                        SourceController.importOrigin(url));
                         String combined =
                                 com.pilipala.source.Warehouse.retainDirectory(
                                         selected.raw,

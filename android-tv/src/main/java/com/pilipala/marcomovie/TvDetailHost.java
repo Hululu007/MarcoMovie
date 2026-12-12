@@ -1645,7 +1645,10 @@ final class TvDetailHost {
                         TvMultiSourceStore.EffectiveBuild built;
                         if (picked.kind == TvMultiSourceStore.WarehouseOption.KIND_DEPOT) {
                             String rawLeaf = SourceController.fetchImport(a, picked.depotUrl);
-                            Cms.Config leafCfg = Cms.parseConfig(rawLeaf, picked.depotUrl);
+                            Cms.Config leafCfg =
+                                    Cms.parseConfig(
+                                            rawLeaf,
+                                            SourceController.importOrigin(picked.depotUrl));
                             built =
                                     a.multiSourceStore.switchDepotAndBuild(
                                             lib,

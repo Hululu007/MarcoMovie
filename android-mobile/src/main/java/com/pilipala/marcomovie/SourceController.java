@@ -1430,7 +1430,10 @@ final class SourceController {
                 succeeded++;
             } catch (Exception err) {
                 lastError = err;
-                AppLog.w("SourceController", "Batch import source failed: " + spec.url, err);
+                // The submitted URL (or a transport exception) may include a password.
+                AppLog.w(
+                        "SourceController",
+                        "Batch import source failed: " + err.getClass().getSimpleName());
             }
         }
         if (succeeded == 0) {

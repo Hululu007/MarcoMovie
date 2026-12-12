@@ -171,7 +171,7 @@ public final class CatPawHost {
     }
 
     public static boolean isBundle(String code) {
-        return code.contains("catServerFactory") && code.contains("catDartServerPort");
+        return com.pilipala.emby.CheckedScript.isBundle(code);
     }
 
     private static byte[] bytes(InputStream input, int maximum) throws IOException {

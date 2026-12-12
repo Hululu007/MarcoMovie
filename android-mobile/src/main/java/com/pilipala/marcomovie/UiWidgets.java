@@ -109,6 +109,8 @@ final class UiWidgets {
         String text = raw.trim();
         if (text.length() < 6 || text.length() > 262144) return null;
         String lower = text.toLowerCase(Locale.ROOT);
+        if ((lower.startsWith("https://") || lower.startsWith("http://"))
+                && com.pilipala.emby.CheckedScript.matches(text)) return "脚本源链接";
         if (lower.startsWith("#extm3u")
                 || lower.contains("#genre#")
                 || lower.contains(",http://")
@@ -136,6 +138,17 @@ final class UiWidgets {
             return "JSON 配置";
         }
         return null;
+    }
+
+    // A clipboard preview is visible before the user decides to import. Never preview
+    // credentials or query values of a checked script, even when the URL is malformed.
+    static String importPreview(String clip) {
+        if (com.pilipala.emby.CheckedScript.matches(clip)
+                || (clip.contains("://") && clip.contains("@"))) {
+            return "地址已隐藏";
+        }
+        String text = clip.replace('\n', ' ').replace('\r', ' ').trim();
+        return text.length() > 64 ? text.substring(0, 64) + "…" : text;
     }
 
     private static String readClipboardImportCandidate(MainActivity a) {
@@ -172,10 +185,7 @@ final class UiWidgets {
         final String detectedClip = readClipboardImportCandidate(a);
         if (detectedClip != null) {
             String kind = classifyImportCandidate(detectedClip);
-            String preview = detectedClip.replace('\n', ' ').replace('\r', ' ').trim();
-            if (preview.length() > 64) {
-                preview = preview.substring(0, 64) + "…";
-            }
+            String preview = importPreview(detectedClip);
             LinearLayout clipCard = a.row();
             clipCard.setGravity(Gravity.CENTER_VERTICAL);
             clipCard.setPadding(a.dp(14), a.dp(13), a.dp(14), a.dp(13));
@@ -223,7 +233,11 @@ final class UiWidgets {
         }
 
         final EditText input = new EditText(a);
-        input.setHint("输入或粘贴网址 / .json / .m3u / .zip");
+        input.setHint("输入或粘贴网址 / .js.md5 / .json / .m3u / .zip");
+        input.setSaveEnabled(false);
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        }
         input.setHintTextColor(p.textTertiary);
         input.setTextColor(p.textPrimary);
         input.setTextSize(14.5f);
@@ -474,7 +488,9 @@ final class UiWidgets {
                         if (Cms.isHttp(pasted)) {
                             origin = Cms.normalizeHttp(pasted);
                             String lowerOrigin = origin.toLowerCase(Locale.ROOT);
-                            if (lowerOrigin.endsWith(".zip") || lowerOrigin.contains(".zip?")) {
+                            if (!com.pilipala.emby.CheckedScript.matches(origin)
+                                    && (lowerOrigin.endsWith(".zip")
+                                            || lowerOrigin.contains(".zip?"))) {
                                 byte[] bytes = fetchZipBytes(origin);
                                 LocalSourcePackage pkg =
                                         LocalSourcePackage.open(a.getFilesDir(), bytes);
@@ -538,6 +554,7 @@ final class UiWidgets {
                                         }
                                     });
                         } catch (Exception parseEx) {
+                            if (com.pilipala.emby.CheckedScript.matches(pasted)) throw parseEx;
                             String trimmed = rawJson == null ? "" : rawJson.trim();
                             if (trimmed.startsWith("#EXTM3U")
                                     || trimmed.contains("#genre#")

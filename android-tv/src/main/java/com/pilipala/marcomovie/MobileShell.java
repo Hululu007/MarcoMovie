@@ -425,6 +425,7 @@ final class MobileShell {
         a.gap(panel, 10);
 
         final EditText input = new EditText(a);
+        input.setSaveEnabled(false);
         input.setHint("https://…/config.json 或 .js / .py / .txt / .zip");
         input.setHintTextColor(0xff6b7280);
         input.setTextColor(MainActivity.WHITE);
@@ -630,7 +631,9 @@ final class MobileShell {
                         if (Cms.isHttp(pasted)) {
                             origin = Cms.normalizeHttp(pasted);
                             String lowerOrigin = origin.toLowerCase(Locale.ROOT);
-                            if (lowerOrigin.endsWith(".zip") || lowerOrigin.contains(".zip?")) {
+                            if (!com.pilipala.emby.CheckedScript.matches(origin)
+                                    && (lowerOrigin.endsWith(".zip")
+                                            || lowerOrigin.contains(".zip?"))) {
                                 byte[] bytes = fetchZipBytes(origin);
                                 LocalSourcePackage pkg =
                                         LocalSourcePackage.open(a.getFilesDir(), bytes);

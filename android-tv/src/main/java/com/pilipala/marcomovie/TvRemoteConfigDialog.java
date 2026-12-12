@@ -569,13 +569,16 @@ final class TvRemoteConfigDialog {
                 JSONObject rowObj = a.config.depots.optJSONObject(idx);
                 if (rowObj == null) throw new Exception("子仓库数据无效");
                 final String url = rowObj.optString("url", "").trim();
-                final String dName = rowObj.optString("name", url);
+                final String dName = rowObj.optString("name", "子仓库");
                 final String rowSubId = rowObj.optString("_subId", "");
                 final String rowWarehouseRoot =
                         !rowObj.optString("_warehouseRoot", "").isEmpty()
                                 ? rowObj.optString("_warehouseRoot", "")
                                 : (a.config.warehouse == null ? "" : a.config.warehouse);
-                Cms.Config selected = Cms.parseConfig(SourceController.fetchImport(a, url), url);
+                Cms.Config selected =
+                        Cms.parseConfig(
+                                SourceController.fetchImport(a, url),
+                                SourceController.importOrigin(url));
                 if (a.multiSourceStore != null
                         && a.configStore != null
                         && !a.privateMode

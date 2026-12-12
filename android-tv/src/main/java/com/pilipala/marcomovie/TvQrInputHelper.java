@@ -608,6 +608,10 @@ final class TvQrInputHelper {
                             : "扫码 · " + fieldLabel.trim();
             CharSequence hintSeq = targetInput.getHint();
             CharSequence curSeq = targetInput.getText();
+            // A previously typed authenticated address must never prefill the LAN form.
+            if ("address-input".equals(targetInput.getTag())
+                    && curSeq != null
+                    && curSeq.toString().contains("@")) curSeq = null;
             RemoteInputServer.FieldSpec spec =
                     new RemoteInputServer.FieldSpec(
                             label,

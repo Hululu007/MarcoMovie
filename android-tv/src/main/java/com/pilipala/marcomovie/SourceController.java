@@ -1515,6 +1515,7 @@ final class SourceController {
         if (SubscriptionManager.isMergedOrigin(existingOrigin)) existingOrigin = "";
         AddressInput input =
                 new AddressInput(a, "https://…/config.json（支持每行一个，多源自动分组）", existingOrigin, true);
+        input.input.setSaveEnabled(false);
         LinearLayout container = a.vertical();
         container.addView(input, new LinearLayout.LayoutParams(-1, -2));
         final android.widget.CheckBox appendCheck = new android.widget.CheckBox(a);
@@ -1783,7 +1784,7 @@ final class SourceController {
                     f.cancel(true);
                     o.error =
                             err instanceof java.util.concurrent.TimeoutException
-                                    ? new IOException("读取子仓库超时 (20s): " + spec.url)
+                                    ? new IOException("读取子仓库超时 (20s)")
                                     : err;
                 }
                 fetchedOutcomes.add(o);
@@ -1802,10 +1803,7 @@ final class SourceController {
             for (FetchedSpecOutcome o : fetchedOutcomes) {
                 if (o.error != null || o.parsed == null) {
                     lastError = o.error;
-                    AppLog.w(
-                            "SourceController",
-                            "Batch import source failed: " + o.spec.url,
-                            o.error);
+                    AppLog.w("SourceController", "Batch import source failed");
                     continue;
                 }
                 try {
@@ -1821,7 +1819,7 @@ final class SourceController {
                     succeeded++;
                 } catch (Exception err) {
                     lastError = err;
-                    AppLog.w("SourceController", "Batch import source failed: " + o.spec.url, err);
+                    AppLog.w("SourceController", "Batch import source failed");
                 }
             }
             if (succeeded == 0) {
@@ -1909,7 +1907,7 @@ final class SourceController {
         for (FetchedSpecOutcome o : fetchedOutcomes) {
             if (o.error != null || o.parsed == null) {
                 lastError = o.error;
-                AppLog.w("SourceController", "Batch import source failed: " + o.spec.url, o.error);
+                AppLog.w("SourceController", "Batch import source failed");
                 continue;
             }
             try {
@@ -1949,7 +1947,7 @@ final class SourceController {
                 succeeded++;
             } catch (Exception err) {
                 lastError = err;
-                AppLog.w("SourceController", "Batch import source failed: " + o.spec.url, err);
+                AppLog.w("SourceController", "Batch import source failed");
             }
         }
         if (succeeded == 0) {
