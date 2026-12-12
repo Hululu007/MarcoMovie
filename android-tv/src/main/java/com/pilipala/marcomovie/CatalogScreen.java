@@ -434,7 +434,7 @@ final class CatalogScreen {
             if (msState.initialized) {
                 ConfigLibrary lib = new ConfigLibrary(a.configStore.directory);
                 TvMultiSourceStore.SiteResolution res =
-                        a.multiSourceStore.resolveStoredSiteKey(e.site, a.config, lib);
+                        a.multiSourceStore.resolveHistorySiteKey(e.site, a.config, lib);
                 if (res.status == TvMultiSourceStore.SiteResolution.STATUS_ENABLED
                         && res.activeSite != null
                         && a.available(res.activeSite)) {
@@ -635,7 +635,7 @@ final class CatalogScreen {
                 if (msState.initialized) {
                     ConfigLibrary lib = new ConfigLibrary(a.configStore.directory);
                     TvMultiSourceStore.SiteResolution res =
-                            a.multiSourceStore.resolveStoredSiteKey(e.site, a.config, lib);
+                            a.multiSourceStore.resolveHistorySiteKey(e.site, a.config, lib);
                     if (res.status == TvMultiSourceStore.SiteResolution.STATUS_ENABLED
                             && res.activeSite != null
                             && a.available(res.activeSite)) {
@@ -704,7 +704,7 @@ final class CatalogScreen {
                     if (msState.initialized) {
                         ConfigLibrary lib = new ConfigLibrary(a.configStore.directory);
                         TvMultiSourceStore.SiteResolution res =
-                                a.multiSourceStore.resolveStoredSiteKey(e.site, a.config, lib);
+                                a.multiSourceStore.resolveHistorySiteKey(e.site, a.config, lib);
                         if (res.status
                                         == TvMultiSourceStore.SiteResolution
                                                 .STATUS_DISABLED_SUBSCRIPTION

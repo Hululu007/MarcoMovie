@@ -684,6 +684,39 @@ public final class TvPlaybackMultiSourceChecks {
                         && "http://sub-b.test/same".equals(resB.activeSite.api),
                 "B watch history / favorite resolves to B while A is disabled");
 
+        // Android mobile disambiguates merged-depot collisions with a six-hex origin hash.
+        String mobileKeyA = "same__" + ConfigLibrary.hash(recA.origin).substring(0, 6);
+        String mobileKeyB = "same__" + ConfigLibrary.hash(recB.origin).substring(0, 6);
+        check(
+                store1.resolveHistorySiteKey(mobileKeyB, buildBA.config, lib1).activeSite
+                        == buildBA.config.sites.get(0),
+                "Synced mobile key maps to the exact subscription despite TV reordering");
+        check(
+                store1.resolveHistorySiteKey(mobileKeyA, buildOnlyB.config, lib1).status
+                                == TvMultiSourceStore.SiteResolution.STATUS_DISABLED_SUBSCRIPTION
+                        && store1.resolveHistorySiteKey(mobileKeyB, buildOnlyB.config, lib1)
+                                        .activeSite
+                                == resB.activeSite,
+                "A disabled subscription is not replaced with a same-named enabled neighbor");
+        check(
+                store1.resolveHistorySiteKey("same__ffffff", buildBA.config, lib1).status
+                                == TvMultiSourceStore.SiteResolution.STATUS_MISSING
+                        && store1.resolveHistorySiteKey(mobileKeyB + "_2", buildBA.config, lib1)
+                                        .status
+                                == TvMultiSourceStore.SiteResolution.STATUS_MISSING
+                        && store1.resolveHistorySiteKey(
+                                                "extra_a" + mobileKeyB.substring(4),
+                                                buildBA.config,
+                                                lib1)
+                                        .status
+                                == TvMultiSourceStore.SiteResolution.STATUS_MISSING,
+                "Unknown origins, ordinal-only collisions and mismatched raw keys never auto-map");
+
+        check(
+                store1.resolveStoredSiteKey(mobileKeyB, buildBA.config, lib1).status
+                        == TvMultiSourceStore.SiteResolution.STATUS_MISSING,
+                "History aliases never change favorite resolution or the stored legacy table");
+
         TvMultiSourceStore.SiteResolution resAWhileOff =
                 store1.resolveStoredSiteKey(stableKeyA, buildOnlyB.config, lib1);
         check(
@@ -1096,6 +1129,24 @@ public final class TvPlaybackMultiSourceChecks {
                         && "EP02".equals(resolvedBm.episode)
                         && resolvedBm.resume() == 720000,
                 "Detail fallback bookmark preserves EP02 @ 720000ms for migrated legacy history");
+        WatchHistory.Entry onTv = WatchHistory.cloneEntry(legacyBm);
+        onTv.site = siteA2.key;
+        onTv.episode = "EP01";
+        onTv.updated = 100L;
+        WatchHistory.Entry fromPhone = WatchHistory.cloneEntry(legacyBm);
+        fromPhone.site = siteA2.key;
+        fromPhone.updated = 200L;
+        check(
+                TvDetailHost.resolveHistoryFallbackBookmark(onTv, fromPhone, siteA2, vid2)
+                                == fromPhone
+                        && TvDetailHost.resolveHistoryFallbackBookmark(
+                                        fromPhone, onTv, siteA2, vid2)
+                                == fromPhone,
+                "Newer rebound phone progress wins on the same TV source without stale rewinds");
+        fromPhone.site = siteB2.key;
+        check(
+                TvDetailHost.resolveHistoryFallbackBookmark(onTv, fromPhone, siteA2, vid2) == onTv,
+                "A different subscription cannot override playback just because the id matches");
         // Progress write-back migration leaves 1 canonical entry (zero duplicates!)
         String initialHistJson = new org.json.JSONArray().put(legacyBm.json()).toString();
         WatchHistory.Entry updatedBm = WatchHistory.cloneEntry(legacyBm);

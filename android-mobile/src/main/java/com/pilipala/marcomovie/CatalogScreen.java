@@ -485,6 +485,27 @@ final class CatalogScreen {
                 return s;
             }
         }
+        // TV appends ::<8 lower-hex subscription id> to the raw site key. This is
+        // Unlike legacy depot::key, an 8-hex tail could be a subscription id. Exact
+        // literal keys already won above; otherwise fail closed on that ambiguity.
+        if (isTvScopedKey(target)) {
+            String raw = target.substring(0, target.length() - 10);
+            String shortId = target.substring(target.length() - 8);
+            Cms.Site match = null;
+            for (Cms.Site s : availableSites) {
+                if (s == null || (!raw.equals(s.key) && !raw.equals(s.siteId()))) continue;
+                String origin = s.sourceOrigin == null ? "" : s.sourceOrigin.trim();
+                if (origin.isEmpty() || SubscriptionManager.isMergedOrigin(origin)) continue;
+                try {
+                    if (!ConfigLibrary.identity(origin, "").startsWith(shortId)) continue;
+                } catch (Exception unavailable) {
+                    return null;
+                }
+                if (match != null) return null;
+                match = s;
+            }
+            return match;
+        }
         String strippedTarget = stripSiteNamespace(target);
         Cms.Site idMatch = null;
         for (Cms.Site s : availableSites) {
@@ -541,6 +562,31 @@ final class CatalogScreen {
             }
         }
         return nameMatch;
+    }
+
+    private static boolean isTvScopedKey(String key) {
+        if (key == null || key.length() <= 10 || !key.startsWith("::", key.length() - 10))
+            return false;
+        return key.substring(key.length() - 8).matches("[0-9a-f]{8}");
+    }
+
+    // An old local row for the same video must not mask the newer TV bookmark the
+    // user just opened. Keep both storage keys intact for old clients and tombstones.
+    static WatchHistory.Entry preferNewerTvBookmark(
+            List<Cms.Site> sites,
+            Cms.Site selected,
+            WatchHistory.Entry local,
+            WatchHistory.Entry tv) {
+        if (local == null
+                || tv == null
+                || selected == null
+                || tv.updated <= local.updated
+                || !isTvScopedKey(tv.site)
+                || Cms.Site.isGenericPlaceholderVodId(local.id)
+                || !local.id.equals(tv.id)
+                || !java.util.Objects.equals(local.site, selected.key)) return local;
+        // Replacing the subscription while details load invalidates the earlier selection.
+        return findSiteForHistory(sites, tv.site) == selected ? tv : local;
     }
 
     static void resumeHistory(MainActivity a, WatchHistory.Entry e) {

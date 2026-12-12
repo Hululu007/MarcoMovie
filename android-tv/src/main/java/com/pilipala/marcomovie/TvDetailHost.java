@@ -645,6 +645,16 @@ final class TvDetailHost {
             Cms.Site site,
             Cms.Video video) {
         if (PlaybackController.matchesHistoryFallbackBookmark(matchedBookmark, site, video)) {
+            // The history tap has already rebound a verified mobile source to this TV key.
+            // Do not let an older local episode override that newer, same-video selection.
+            if (pendingFallback != null
+                    && pendingFallback.updated > matchedBookmark.updated
+                    && !isGenericPlaceholderVodId(video.id)
+                    && site.key.equals(pendingFallback.site)
+                    && PlaybackController.matchesHistoryFallbackBookmark(
+                            pendingFallback, site, video)) {
+                return pendingFallback;
+            }
             return matchedBookmark;
         }
         if (PlaybackController.matchesHistoryFallbackBookmark(pendingFallback, site, video)) {

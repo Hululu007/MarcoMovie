@@ -3401,6 +3401,12 @@ final class MobileDetailScreen {
                         && Objects.equals(a.historyFallbackBookmark.id, listing.id))) {
             a.historyFallbackBookmark = null;
         }
+        initBm =
+                CatalogScreen.preferNewerTvBookmark(
+                        a.config == null ? null : a.config.sites,
+                        s,
+                        initBm,
+                        a.historyFallbackBookmark);
         if (initBm == null && a.historyFallbackBookmark != null) {
             initBm = a.historyFallbackBookmark;
         }
@@ -3612,6 +3618,12 @@ final class MobileDetailScreen {
                             break;
                         }
                     }
+                    bookmark =
+                            CatalogScreen.preferNewerTvBookmark(
+                                    a.config == null ? null : a.config.sites,
+                                    curSite,
+                                    bookmark,
+                                    a.historyFallbackBookmark);
                     if (bookmark == null
                             && a.historyFallbackBookmark != null
                             && ((Objects.equals(a.historyFallbackBookmark.site, curSite.key)

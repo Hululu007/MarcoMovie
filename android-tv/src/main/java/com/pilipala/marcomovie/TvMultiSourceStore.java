@@ -114,7 +114,7 @@ final class TvMultiSourceStore {
                 if (msState.initialized) {
                     ConfigLibrary lib = new ConfigLibrary(a.configStore.directory);
                     SiteResolution res =
-                            a.multiSourceStore.resolveStoredSiteKey(stored, a.config, lib);
+                            a.multiSourceStore.resolveHistorySiteKey(stored, a.config, lib);
                     if (res.status != SiteResolution.STATUS_AMBIGUOUS
                             && res.status != SiteResolution.STATUS_MISSING
                             && activeSite.key.equals(res.stableSiteKey)) {
@@ -2682,6 +2682,16 @@ final class TvMultiSourceStore {
      */
     SiteResolution resolveStoredSiteKey(
             String storedSiteKey, Cms.Config activeConfig, ConfigLibrary library) {
+        return resolveStoredSiteKey(storedSiteKey, activeConfig, library, false);
+    }
+
+    SiteResolution resolveHistorySiteKey(
+            String storedSiteKey, Cms.Config activeConfig, ConfigLibrary library) {
+        return resolveStoredSiteKey(storedSiteKey, activeConfig, library, true);
+    }
+
+    private SiteResolution resolveStoredSiteKey(
+            String storedSiteKey, Cms.Config activeConfig, ConfigLibrary library, boolean history) {
         String key = storedSiteKey == null ? "" : storedSiteKey.trim();
         if (key.isEmpty()) {
             return new SiteResolution(SiteResolution.STATUS_MISSING, null, null, "", "", "", null);
@@ -2757,12 +2767,26 @@ final class TvMultiSourceStore {
         // 4. Unscoped legacy key not in alias table: scan all subscriptions; ONLY resolve if
         // unique!
         List<SiteResolution.Candidate> matches = new ArrayList<>();
+        // Mobile merged subscriptions name a colliding key raw__sha256(origin)[0:6].
+        // Verify both parts in this same scan; never strip arbitrary suffixes, select
+        // by display name, or let an inferred alias outrank an actual stored raw key.
+        int sep = key.length() - 8;
+        boolean mobile =
+                history
+                        && sep > 0
+                        && key.startsWith("__", sep)
+                        && key.substring(sep + 2).matches("[0-9a-f]{6}");
+        List<SiteResolution.Candidate> mobileMatches = new ArrayList<>();
+        boolean completeScan = true;
         if (library != null) {
             try {
                 List<ConfigLibrary.Entry> entries = library.entries();
                 for (SubscriptionRecord rec : st.subscriptions) {
                     ConfigLibrary.Entry e = findLibraryEntry(entries, rec);
-                    if (e == null) continue;
+                    if (e == null) {
+                        completeScan = false;
+                        continue;
+                    }
                     try {
                         Cms.Config parsed = Cms.parseConfig(library.raw(e), rec.origin);
                         for (Cms.Site s : parsed.sites) {
@@ -2772,23 +2796,35 @@ final class TvMultiSourceStore {
                                 continue;
                             }
                             String normalizedRaw = stripOwnStableSuffix(rec.id, s.key);
-                            if (key.equals(normalizedRaw) || key.equals(s.key)) {
-                                matches.add(
-                                        new SiteResolution.Candidate(
-                                                rec.copy(),
-                                                normalizedRaw,
-                                                stableSiteKey(rec.id, normalizedRaw),
-                                                s.name,
-                                                rec.disabledSiteKeys.contains(normalizedRaw)));
-                                break;
+                            boolean exact = key.equals(normalizedRaw) || key.equals(s.key);
+                            if (exact
+                                    || (mobile
+                                            && key.substring(0, sep).equals(normalizedRaw)
+                                            && rec.origin != null
+                                            && !rec.origin.trim().isEmpty()
+                                            && ConfigLibrary.hash(rec.origin.trim())
+                                                    .startsWith(key.substring(sep + 2)))) {
+                                (exact ? matches : mobileMatches)
+                                        .add(
+                                                new SiteResolution.Candidate(
+                                                        rec.copy(),
+                                                        normalizedRaw,
+                                                        stableSiteKey(rec.id, normalizedRaw),
+                                                        s.name,
+                                                        rec.disabledSiteKeys.contains(
+                                                                normalizedRaw)));
+                                if (exact) break;
                             }
                         }
                     } catch (Throwable ignored) {
+                        completeScan = false;
                     }
                 }
             } catch (Throwable ignored) {
+                completeScan = false;
             }
         }
+        if (matches.isEmpty() && completeScan) matches = mobileMatches;
         if (matches.size() == 1) {
             return resolveStoredSiteKey(matches.get(0).stableSiteKey, activeConfig, library);
         }

@@ -558,6 +558,75 @@ public final class MobilePerfSyncUxChecks {
                         && byMissing == null,
                 "#10: CatalogScreen.findSiteForHistory matches cross-device keys across depot namespaces, APIs, and normalized names");
 
+        // TV puts the subscription fingerprint AFTER the raw key (even nested keys).
+        String origin = "https://example.test/cfg.json";
+        String tvSuffix = "::" + ConfigLibrary.identity(origin, "").substring(0, 8);
+        String tvKey = byExact.key + tvSuffix;
+        Cms.Site wrongOrigin = new Cms.Site();
+        wrongOrigin.key = byExact.key;
+        wrongOrigin.sourceOrigin = "https://other.test/config.json";
+        Cms.Site sameHashAsKey = new Cms.Site();
+        sameHashAsKey.key = tvSuffix.substring(2);
+        List<Cms.Site> alternatives = Arrays.asList(wrongOrigin, sameHashAsKey, byExact);
+        check(
+                CatalogScreen.findSiteForHistory(alternatives, tvKey) == byExact
+                        && CatalogScreen.findSiteForHistory(alternatives, "missing" + tvSuffix)
+                                == null
+                        && CatalogScreen.findSiteForHistory(
+                                        Arrays.asList(wrongOrigin, sameHashAsKey), tvKey)
+                                == null,
+                "TV suffix verifies raw key and origin, never treating the hash as a source");
+        Cms.Site renamed = new Cms.Site();
+        renamed.originalKey = byExact.key;
+        renamed.key = byExact.key + "__" + ConfigLibrary.hash(origin).substring(0, 6);
+        renamed.sourceOrigin = origin;
+        check(
+                CatalogScreen.findSiteForHistory(Arrays.asList(wrongOrigin, renamed), tvKey)
+                                == renamed
+                        && CatalogScreen.findSiteForHistory(Arrays.asList(byExact, renamed), tvKey)
+                                == null,
+                "A merged phone source resolves by raw id only when its TV identity is unique");
+
+        Cms.Site literal = new Cms.Site();
+        literal.key = "depot::deadbeef";
+        check(
+                CatalogScreen.findSiteForHistory(Arrays.asList(byExact, literal), literal.key)
+                                == literal
+                        && CatalogScreen.findSiteForHistory(null, tvKey) == null
+                        && CatalogScreen.findSiteForHistory(Collections.emptyList(), tvKey) == null,
+                "Exact legacy 8-hex literals win; missing and empty subscriptions fail closed");
+        WatchHistory.Entry local = new WatchHistory.Entry();
+        local.site = byExact.key;
+        local.id = "series24";
+        local.title = "Title";
+        local.episode = "E01";
+        local.position = 25000;
+        local.updated = 100;
+        WatchHistory.Entry tv = WatchHistory.cloneEntry(local);
+        tv.site = tvKey;
+        tv.episode = "E02";
+        tv.position = 60000;
+        tv.updated = 200;
+        check(
+                CatalogScreen.preferNewerTvBookmark(alternatives, byExact, local, tv) == tv
+                        && CatalogScreen.preferNewerTvBookmark(alternatives, wrongOrigin, local, tv)
+                                == local
+                        && CatalogScreen.preferNewerTvBookmark(
+                                        alternatives, byExact.withRuntimeExt(null), local, tv)
+                                == local
+                        && local.position == 25000
+                        && tv.site.equals(tvKey),
+                "Opening newer TV history selects E02 without rewriting the local E01 or TV key");
+        tv.updated = 50;
+        check(
+                CatalogScreen.preferNewerTvBookmark(alternatives, byExact, local, tv) == local,
+                "Stale TV fallback cannot rewind newer local playback");
+        tv.updated = 300;
+        tv.id = "another-series";
+        check(
+                CatalogScreen.preferNewerTvBookmark(alternatives, byExact, local, tv) == local,
+                "TV bookmark cannot override another video with the same title");
+
         // 3. Single-source live TV same-name channel merging (exact duplicates, CCTV variants, unspaced HD/高清, case/space)
         String m3u =
                 "#EXTM3U\n"
