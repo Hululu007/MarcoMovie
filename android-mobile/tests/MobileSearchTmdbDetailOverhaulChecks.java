@@ -7,6 +7,7 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -14,6 +15,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
@@ -64,6 +66,7 @@ public final class MobileSearchTmdbDetailOverhaulChecks {
         testItems1And2SearchSpeedAndLogic(srcRoot);
         testItem3DetailFastLoading(srcRoot);
         testItem7ScrollAppendAndPauseResumeStop(srcRoot);
+        testSearchDetailReturn();
 
         System.out.println(
                 "MobileSearchTmdbDetailOverhaulChecks summary: passed="
@@ -471,6 +474,174 @@ public final class MobileSearchTmdbDetailOverhaulChecks {
                         && (mainAct.contains("details = Executors.newFixedThreadPool(8)")
                                 || mainAct.contains("details = Executors.newFixedThreadPool(12)")),
                 "#3 wiring: inline-playable fast-path, staggered secondary enrichment, and >=8-thread details pool");
+    }
+
+    private static void testSearchDetailReturn() throws Exception {
+        MobileSearchPage.invalidateSession();
+        Object cfg = new Object();
+        MainActivity.Screen owner = new MainActivity.Screen(() -> {});
+        MainActivity.Screen detail = new MainActivity.Screen(() -> {});
+        MainActivity.Screen player = new MainActivity.Screen(() -> {});
+        ArrayDeque<MainActivity.Screen> back = new ArrayDeque<>();
+        int tab = MobileRootShell.TAB_SEARCH;
+        MobileSearchPage.Route visible = MobileSearchPage.route(owner, owner, back, tab);
+        MobileSearchPage.Route exit = MobileSearchPage.route(owner, detail, back, tab);
+        check(
+                visible == MobileSearchPage.Route.VISIBLE && exit == MobileSearchPage.Route.EXIT,
+                "#214: visible screen is not a replaced screen without a return route");
+        long token = MobileSearchPage.beginPage();
+        MobileSearchPage.SearchSession session =
+                MobileSearchPage.startSession(token, "fixture", false, cfg, 3, 10, 3);
+        AtomicInteger before = new AtomicInteger();
+        AtomicInteger after = new AtomicInteger();
+        Runnable oldView = before::incrementAndGet;
+        Runnable newView = after::incrementAndGet;
+        check(session.bind(owner, token, 10, oldView), "#214: bind owning search view");
+        List<Cms.Site> sites = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            Cms.Site site = new Cms.Site();
+            site.key = "fixture_" + i;
+            site.type = 3;
+            site.api = "csp_Fixture" + i;
+            sites.add(site);
+        }
+        CountDownLatch slow = new CountDownLatch(1);
+        CountDownLatch last = new CountDownLatch(1);
+        LinkedBlockingQueue<List<MobileSearchPage.Hit>> inbox = new LinkedBlockingQueue<>();
+        SearchCoordinator coord =
+                new SearchCoordinator(
+                        (site, query) -> {
+                            if (site == sites.get(1)) slow.await(4, TimeUnit.SECONDS);
+                            if (site == sites.get(2)) last.await(4, TimeUnit.SECONDS);
+                            Cms.Video v = new Cms.Video();
+                            v.id = v.title = site.key;
+                            return Collections.singletonList(v);
+                        },
+                        (site, videos, outcome) -> {
+                            List<MobileSearchPage.Hit> batch = new ArrayList<>();
+                            for (Cms.Video v : videos) batch.add(new MobileSearchPage.Hit(site, v));
+                            inbox.add(batch);
+                        },
+                        6000,
+                        12000);
+        session.coordinator = coord;
+        try {
+            coord.start(sites, "fixture");
+            List<MobileSearchPage.Hit> fast = inbox.poll(3, TimeUnit.SECONDS);
+            check(
+                    fast != null
+                            && fast.size() == 1
+                            && fast.get(0).site == sites.get(0)
+                            && MobileSearchPage.deliverRouteBatch(
+                                    session, owner, visible, false, cfg, 3, 10, fast)
+                            && before.get() == 1,
+                    "#214: fast source paints before opening detail");
+            // MobilePosterTransition pushes the owner, switches current, then detail marks
+            // itself before reparenting the old root into a temporary animation host.
+            back.push(owner);
+            check(
+                    MobileSearchPage.route(owner, detail, back, tab) == MobileSearchPage.Route.EXIT,
+                    "#214: a different pushed route cannot impersonate detail");
+            detail.mobileDetail = true;
+            MobileSearchPage.Route hidden = MobileSearchPage.route(owner, detail, back, tab);
+            check(
+                    hidden == MobileSearchPage.Route.UNDER_DETAIL
+                            && MobileSearchPage.route(owner, detail, back, MobileRootShell.TAB_HOME)
+                                    == MobileSearchPage.Route.EXIT,
+                    "#214: animation-host attach stays hidden; real tab change exits");
+            back.push(detail);
+            check(
+                    MobileSearchPage.route(owner, player, back, tab) == hidden,
+                    "#214: nested player retains the specific search under detail");
+            back.pop();
+            check(
+                    session.unbind(owner, token) && session.unbind(owner, token),
+                    "#214: transient detach and animation-host detach are idempotent");
+            slow.countDown();
+            List<MobileSearchPage.Hit> mid = inbox.poll(3, TimeUnit.SECONDS);
+            check(
+                    mid != null
+                            && mid.size() == 1
+                            && mid.get(0).site == sites.get(1)
+                            && MobileSearchPage.deliverRouteBatch(
+                                    session, owner, hidden, false, cfg, 3, 11, mid)
+                            && session.snapshotHits().size() == 2
+                            && before.get() == 1,
+                    "#214: slow source updates model only while owner is on the back stack");
+            check(
+                    !MobileSearchPage.deliverRouteBatch(
+                                    session, owner, exit, false, cfg, 3, 11, mid)
+                            && !MobileSearchPage.deliverRouteBatch(
+                                    session, owner, hidden, true, cfg, 3, 11, mid)
+                            && !MobileSearchPage.deliverRouteBatch(
+                                    session, owner, hidden, false, new Object(), 3, 11, mid)
+                            && !MobileSearchPage.deliverRouteBatch(
+                                    session, owner, hidden, false, cfg, 4, 11, mid)
+                            && !session.bind(detail, token, 11, oldView),
+                    "#214: missing owner, changed privacy/config/epoch and wrong route rejected");
+            check(
+                    MobileSearchPage.route(owner, back.pop(), back, tab) == visible,
+                    "#214: back pop reactivates the same owner before reattachment");
+            long rebuilt = MobileSearchPage.beginPage();
+            check(
+                    session.bind(owner, rebuilt, 12, newView)
+                            && !session.unbind(owner, token)
+                            && !MobileSearchPage.deliverRouteBatch(
+                                    session, owner, visible, false, cfg, 3, 10, mid)
+                            && session.pause()
+                            && coord.isPaused()
+                            && session.resume()
+                            && !coord.isPaused(),
+                    "#214: rebind rejects stale generation; pause/resume act on the same task");
+            last.countDown();
+            List<MobileSearchPage.Hit> end = inbox.poll(3, TimeUnit.SECONDS);
+            check(
+                    end != null
+                            && end.size() == 1
+                            && end.get(0).site == sites.get(2)
+                            && MobileSearchPage.deliverRouteBatch(
+                                    session, owner, visible, false, cfg, 3, 12, end)
+                            && session.isComplete()
+                            && session.snapshotHits().size() == 3
+                            && before.get() == 1
+                            && after.get() == 1,
+                    "#214: final batch reaches only the restored view without duplicate results");
+        } finally {
+            slow.countDown();
+            last.countDown();
+            coord.close();
+        }
+        MobileSearchPage.SearchSession paused =
+                MobileSearchPage.startSession(token, "paused", false, cfg, 3, 12, 2);
+        check(
+                paused.bind(owner, paused.pageToken, 12, oldView)
+                        && paused.pause()
+                        && paused.unbind(owner, paused.pageToken)
+                        && paused.bind(owner, paused.pageToken, 14, newView)
+                        && paused.paused
+                        && paused.resume()
+                        && paused.stop()
+                        && !MobileSearchPage.deliverRouteBatch(
+                                paused, owner, visible, false, cfg, 3, 14, Collections.emptyList()),
+                "#214: retained view preserves explicit pause; stop rejects late callbacks");
+        MobileSearchPage.SearchSession pending =
+                MobileSearchPage.startSession(token, "old", false, cfg, 3, 14, 2);
+        pending.bind(owner, pending.pageToken, 14, oldView);
+        long oldRequest = MobileSearchPage.beginResolution();
+        check(
+                pending.cancelled
+                        && oldRequest != MobileSearchPage.beginResolution()
+                        && !MobileSearchPage.deliverRouteBatch(
+                                pending,
+                                owner,
+                                visible,
+                                false,
+                                cfg,
+                                3,
+                                14,
+                                Collections.emptyList()),
+                "#214: new request supersedes old batches before depot resolution finishes");
+        MobileSearchPage.invalidateSession();
     }
 
     private static void testItem7ScrollAppendAndPauseResumeStop(File srcRoot) throws Exception {

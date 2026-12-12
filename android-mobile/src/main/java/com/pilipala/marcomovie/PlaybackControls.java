@@ -320,6 +320,7 @@ final class PlaybackControls {
         subtitlePrefAppliedForEpisode = false;
         audioPrefAppliedForEpisode = false;
         pendingIntroSkipMs = 0;
+        pendingResumeMs = 0;
         if (skipCountdownPill != null) skipCountdownPill.dismissSilently();
         closeSegmentedDanmuSession();
         danmakuLoaded = false;
@@ -416,7 +417,17 @@ final class PlaybackControls {
         return touchSeeking || sliderSeeking;
     }
 
+    private void clearPendingIntro() {
+        pendingIntroSkipMs = 0;
+        if (skipCountdownPill != null && skipCountdownPill.isIntroActive()) {
+            skipCountdownPill.dismissSilently();
+        }
+    }
+
     void recordUserSeek(int targetMs) {
+        // Never override an explicit scrub when duration becomes available later.
+        pendingResumeMs = 0;
+        clearPendingIntro();
         lastSeekTimeMs = android.os.SystemClock.uptimeMillis();
         lastSeekTargetMs = Math.max(0, targetMs);
         SeekCommitGuard.forHost(a).beginSeek(lastSeekTargetMs);
@@ -8304,6 +8315,25 @@ final class PlaybackControls {
         }
     }
 
+    static int initialSeekTarget(boolean live, int resumeMs, int introMs) {
+        if (live || resumeMs < 0) return 0; // Explicit restart means play from the start.
+        return resumeMs > 0 ? resumeMs : Math.max(0, introMs);
+    }
+
+    enum DeferredIntro {
+        WAIT,
+        DROP,
+        COUNTDOWN,
+        SEEK
+    }
+
+    static DeferredIntro deferredIntro(int target, int duration, int position, boolean countdown) {
+        if (target <= 0) return DeferredIntro.DROP;
+        if (duration <= 0 || position < 0) return DeferredIntro.WAIT;
+        if (target >= duration - 1000 || position >= target - 1000) return DeferredIntro.DROP;
+        return countdown ? DeferredIntro.COUNTDOWN : DeferredIntro.SEEK;
+    }
+
     void prepared() {
         prepared(false);
     }
@@ -8382,12 +8412,10 @@ final class PlaybackControls {
                 timeline.setProgress(Math.min(curPos, duration));
             }
         } else {
-            boolean explicitRestart = a.resumeAt < 0;
+            boolean live = "live".equals(site.key);
             boolean historyResume = a.resumeAt > 0;
-            int seek =
-                    ("live".equals(site.key) || explicitRestart)
-                            ? 0
-                            : historyResume ? a.resumeAt : introPosition(a.player.getDuration());
+            int intro = !live && a.resumeAt == 0 ? introPosition(a.player.getDuration()) : 0;
+            int seek = initialSeekTarget(live, a.resumeAt, intro);
             a.resumeAt = 0;
             if (seek > 0) {
                 if (duration > 0) {
@@ -8409,8 +8437,12 @@ final class PlaybackControls {
                             a.player.seekTo(seek);
                         }
                     }
-                } else {
+                } else if (historyResume) {
                     pendingResumeMs = seek;
+                } else {
+                    // A manual intro is not a history bookmark. Some streams report duration
+                    // after more than five seconds, beyond the conservative history-seek window.
+                    pendingIntroSkipMs = seek;
                 }
             }
         }
@@ -8514,16 +8546,23 @@ final class PlaybackControls {
             syncTimelineView(position, duration);
         }
         if (pendingIntroSkipMs > 0 && duration > 0) {
-            if (actualPosition >= pendingIntroSkipMs - 1000
-                    || pendingIntroSkipMs >= duration - 1000) {
-                pendingIntroSkipMs = 0;
-            } else if (skipCountdownPill != null
+            boolean countdown =
+                    skipCountdownPill != null && PlayerHudPrefs.isSkipCountdownEnabled(a);
+            DeferredIntro action =
+                    deferredIntro(pendingIntroSkipMs, duration, actualPosition, countdown);
+            if (action == DeferredIntro.DROP) {
+                clearPendingIntro();
+            } else if (action == DeferredIntro.COUNTDOWN
                     && !skipCountdownPill.isActive()
-                    && PlayerHudPrefs.isSkipCountdownEnabled(a)
                     && canRunSkipCountdown()) {
                 boolean hasModalDialog = activeDialog != null && activeDialog.isShowing();
                 skipCountdownPill.start(
                         true, pendingIntroSkipMs, !a.controlsVisible, hasModalDialog);
+            } else if (action == DeferredIntro.SEEK && canRunSkipCountdown()) {
+                int target = pendingIntroSkipMs;
+                recordUserSeek(target);
+                a.player.seekTo(target);
+                return;
             }
         }
         long tailNode = outroPosition(duration);

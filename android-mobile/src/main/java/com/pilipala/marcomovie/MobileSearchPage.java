@@ -18,6 +18,8 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import java.lang.ref.WeakReference;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -62,12 +64,16 @@ final class MobileSearchPage {
     /** Per-query isolated state preventing late callbacks from mixing into newer queries. */
     static final class SearchSession {
         final long querySeq;
-        final long pageToken;
+        long pageToken;
+        // A Screen survives the poster transition, but its generation and view tree may change.
+        // Never keep a discarded Activity or a hidden renderer alive through the static cache.
+        private WeakReference<MainActivity.Screen> owner;
+        private WeakReference<Runnable> renderer;
         final String keyword;
         final boolean privateMode;
         final Object config;
         final int engineEpoch;
-        final int generation;
+        int generation;
         final int totalSites;
         final boolean exactMode;
         private final List<Hit> hits = new ArrayList<>();
@@ -124,6 +130,23 @@ final class MobileSearchPage {
             this.totalSites = Math.max(0, totalSites);
             this.exactMode = exactMode;
             this.status = (exactMode ? "精准匹配：正在并发检索 " : "正在并发检索 ") + this.totalSites + " 个片源…";
+        }
+
+        // Navigation, batch delivery and rebinding all run on the UI thread.
+        boolean bind(
+                MainActivity.Screen screen, long token, int currentGeneration, Runnable update) {
+            if (screen == null || (owner != null && owner.get() != screen)) return false;
+            owner = new WeakReference<>(screen);
+            renderer = new WeakReference<>(update);
+            pageToken = token;
+            generation = currentGeneration;
+            return true;
+        }
+
+        boolean unbind(MainActivity.Screen screen, long token) {
+            if (owner == null || owner.get() != screen || pageToken != token) return false;
+            renderer = null;
+            return true;
         }
 
         synchronized boolean isComplete() {
@@ -252,6 +275,7 @@ final class MobileSearchPage {
             }
             doneCount = Math.min(totalSites, doneCount + 1);
             if (doneCount >= totalSites) {
+                coordinator = null;
                 paused = false;
             }
             status = buildStatusLocked();
@@ -321,6 +345,7 @@ final class MobileSearchPage {
 
         void cancelPool() {
             cancelled = true;
+            renderer = null;
             ExecutorService p = pool;
             pool = null;
             if (p != null) {
@@ -706,11 +731,20 @@ final class MobileSearchPage {
         }
     }
 
+    // Supersede the previous request before resolving depots, not after their network replies.
+    static long beginResolution() {
+        synchronized (SESSION_LOCK) {
+            if (activeSession != null) activeSession.cancelPool();
+            activeSession = null;
+            return beginPage();
+        }
+    }
+
     static void invalidateSession() {
         PAGE_TOKEN.incrementAndGet();
         QUERY_SEQ.incrementAndGet();
-        SITE_SEARCH_CACHE.clear();
         synchronized (SESSION_LOCK) {
+            SITE_SEARCH_CACHE.clear();
             if (activeSession != null) {
                 activeSession.preservedOnExit = false;
                 activeSession.cancelPool();
@@ -796,6 +830,58 @@ final class MobileSearchPage {
         }
     }
 
+    enum Route {
+        VISIBLE,
+        UNDER_DETAIL,
+        EXIT
+    }
+
+    // A poster transition reparents the old root twice. Only a real detail pushed over this
+    // specific search screen can consume results in the background, including nested playback.
+    static Route route(
+            MainActivity.Screen owner,
+            MainActivity.Screen current,
+            ArrayDeque<MainActivity.Screen> back,
+            int tab) {
+        if (owner == null || current == null || tab != MobileRootShell.TAB_SEARCH)
+            return Route.EXIT;
+        if (current == owner) return Route.VISIBLE;
+        MainActivity.Screen child = current;
+        for (MainActivity.Screen screen : back) {
+            if (screen == owner) return child.mobileDetail ? Route.UNDER_DETAIL : Route.EXIT;
+            child = screen;
+        }
+        return Route.EXIT;
+    }
+
+    static boolean deliverRouteBatch(
+            SearchSession session,
+            MainActivity.Screen screen,
+            Route route,
+            boolean curPrivate,
+            Object curConfig,
+            int curEpoch,
+            int curGeneration,
+            List<Hit> batch) {
+        if (session.owner == null || session.owner.get() != screen || screen == null) return false;
+        if (route == Route.EXIT) return false;
+        boolean foreground = route == Route.VISIBLE;
+        // A detail page has its own generation. While the owning screen is behind it, update
+        // only this query’s model. The normal generation guard applies again after rebind.
+        if (!acceptBatchIfCurrent(
+                session,
+                curPrivate,
+                curConfig,
+                curEpoch,
+                foreground ? curGeneration : session.generation,
+                batch)) {
+            return false;
+        }
+        Runnable update = session.renderer != null ? session.renderer.get() : null;
+        if (foreground && update != null) update.run();
+        return true;
+    }
+
     static SearchSession cachedSessionFor(boolean curPrivate, Object curConfig, int curEpoch) {
         synchronized (SESSION_LOCK) {
             if (activeSession != null
@@ -809,6 +895,8 @@ final class MobileSearchPage {
     static void render(final MobileRootShell shell, final FrameLayout container) {
         final MainActivity a = shell.a;
         final MobileTheme.Palette p = MobileTheme.of(a);
+        final MainActivity.Screen owner = a.current;
+        final SearchSession[] displayedSession = {null};
         final long[] pageTokenHolder = {beginPage()};
         final Runnable[] onReattachSync = {null};
 
@@ -818,7 +906,14 @@ final class MobileSearchPage {
                 new View.OnAttachStateChangeListener() {
                     @Override
                     public void onViewAttachedToWindow(View v) {
+                        // The outgoing animation also attaches the old root behind detail.
+                        if (route(owner, a.current, a.back, MobileRootShell.activeTab)
+                                != Route.VISIBLE) {
+                            return;
+                        }
                         if (PAGE_TOKEN.get() != pageTokenHolder[0]) {
+                            if (activeSession != null && activeSession != displayedSession[0])
+                                return;
                             pageTokenHolder[0] = beginPage();
                         }
                         if (onReattachSync[0] != null) {
@@ -828,9 +923,20 @@ final class MobileSearchPage {
 
                     @Override
                     public void onViewDetachedFromWindow(View v) {
-                        if (PAGE_TOKEN.get() == pageTokenHolder[0]) {
-                            onPageExit();
+                        if (PAGE_TOKEN.get() != pageTokenHolder[0]) return;
+                        SearchSession s = displayedSession[0];
+                        if (s != null
+                                && s == activeSession
+                                && !a.isFinishing()
+                                && !a.isDestroyed()
+                                && !a.switchingPrivacy
+                                && route(owner, a.current, a.back, MobileRootShell.activeTab)
+                                        != Route.EXIT
+                                && s.matchesContext(a.privateMode, a.config, a.engineEpoch)
+                                && s.unbind(owner, pageTokenHolder[0])) {
+                            return;
                         }
+                        onPageExit();
                     }
                 });
         container.addView(page, new FrameLayout.LayoutParams(-1, -1));
@@ -1044,7 +1150,6 @@ final class MobileSearchPage {
         final FrameLayout resultsStage = new FrameLayout(a);
         page.addView(resultsStage, new LinearLayout.LayoutParams(-1, 0, 1f));
 
-        final SearchSession[] displayedSession = {null};
         final IncrementalResultPlan renderPlan = new IncrementalResultPlan();
         final LinearLayout[] filterContainerRef = {null};
         final LinearLayout[] listContainerRef = {null};
@@ -1504,10 +1609,53 @@ final class MobileSearchPage {
                     }
                 };
 
+        // This listener belongs to this view, not to the coordinator. A rebuilt Search tab can
+        // take over delivery; a delayed paint from a hidden/superseded view must do nothing.
+        final Runnable onBatchUi =
+                new Runnable() {
+                    private long lastPaint;
+                    private final Runnable paint =
+                            () -> {
+                                SearchSession s = displayedSession[0];
+                                if (s == null
+                                        || s != activeSession
+                                        || s.cancelled
+                                        || a.isFinishing()
+                                        || a.isDestroyed()
+                                        || a.switchingPrivacy
+                                        || owner != a.current
+                                        || s.renderer == null
+                                        || s.renderer.get() != this
+                                        || !s.matchesContext(
+                                                a.privateMode, a.config, a.engineEpoch)) {
+                                    return;
+                                }
+                                lastPaint = android.os.SystemClock.uptimeMillis();
+                                rebuildResults.run();
+                            };
+
+                    @Override
+                    public void run() {
+                        SearchSession s = displayedSession[0];
+                        if (s == null) return;
+                        statusText.setText(s.status());
+                        syncSearchControls.run();
+                        long elapsed = android.os.SystemClock.uptimeMillis() - lastPaint;
+                        a.ui.removeCallbacks(paint);
+                        if (s.totalSites < 40 || s.isComplete() || elapsed >= 90L) {
+                            paint.run();
+                        } else {
+                            a.ui.postDelayed(paint, Math.max(16L, 90L - elapsed));
+                        }
+                    }
+                };
+
         final ResolvedSearchRunner runWithSites =
                 (q, activeConfig, sites) -> {
                     if (a.isFinishing()
                             || a.isDestroyed()
+                            || a.switchingPrivacy
+                            || a.current != owner
                             || a.config != activeConfig
                             || pageTokenHolder[0] != PAGE_TOKEN.get()) {
                         return;
@@ -1547,6 +1695,7 @@ final class MobileSearchPage {
                                     searchable.size(),
                                     exactMode[0]);
                     pageTokenHolder[0] = session.pageToken;
+                    session.bind(owner, session.pageToken, a.generation, onBatchUi);
                     displayedSession[0] = session;
                     statusText.setText(session.status());
                     syncSearchControls.run();
@@ -1559,12 +1708,15 @@ final class MobileSearchPage {
                                             lowHeap ? 6 : 14,
                                             a.prefs.getInt(Prefs.SEARCH_THREADS, 10)));
                     final int poolCap = lowHeap ? 10 : 22;
+                    final WeakReference<MainActivity> host = new WeakReference<>(a);
                     SearchCoordinator.onLowMemoryHook =
                             () -> {
                                 ImmersivePoster.trimMemory(
                                         android.content.ComponentCallbacks2
                                                 .TRIM_MEMORY_RUNNING_CRITICAL);
-                                SourceController.trimIdleSearchEngines(a);
+                                MainActivity activity = host.get();
+                                if (activity != null)
+                                    SourceController.trimIdleSearchEngines(activity);
                             };
                     SearchCoordinator.configureMaxPoolThreads(poolCap);
                     SearchCoordinator.configureThreads(configuredThreads);
@@ -1582,22 +1734,6 @@ final class MobileSearchPage {
                             new TvSearchContext(a.config, a.privateMode, a.engineEpoch);
                     final boolean filterSpam = searchable.size() > 1;
                     final String normalizedCacheQuery = SearchRanking.normalizeFuzzyTitle(q);
-                    final boolean[] uiRefreshPending = {false};
-                    final long[] lastUiRefreshMs = {0L};
-                    final Runnable flushUi =
-                            () -> {
-                                uiRefreshPending[0] = false;
-                                if (a.isFinishing() || a.isDestroyed() || a.switchingPrivacy) {
-                                    return;
-                                }
-                                if (displayedSession[0] != session || session.cancelled) {
-                                    return;
-                                }
-                                lastUiRefreshMs[0] = android.os.SystemClock.uptimeMillis();
-                                statusText.setText(session.status());
-                                rebuildResults.run();
-                            };
-
                     final SearchCoordinator coordinator =
                             new SearchCoordinator(
                                     (site, query) -> {
@@ -1643,10 +1779,16 @@ final class MobileSearchPage {
                                                             ? Collections.<Cms.Video>emptyList()
                                                             : Collections.unmodifiableList(
                                                                     new ArrayList<>(vids));
-                                            SITE_SEARCH_CACHE.put(
-                                                    cacheKey,
-                                                    new CachedSiteVideos(
-                                                            System.currentTimeMillis(), immutable));
+                                            synchronized (SESSION_LOCK) {
+                                                if (session == activeSession
+                                                        && session.isActive()) {
+                                                    SITE_SEARCH_CACHE.put(
+                                                            cacheKey,
+                                                            new CachedSiteVideos(
+                                                                    System.currentTimeMillis(),
+                                                                    immutable));
+                                                }
+                                            }
                                             return immutable;
                                         } catch (Exception err) {
                                             long elapsedMs =
@@ -1692,43 +1834,19 @@ final class MobileSearchPage {
                                                             || a.switchingPrivacy) {
                                                         return;
                                                     }
-                                                    if (!acceptBatchIfCurrent(
+                                                    deliverRouteBatch(
                                                             session,
+                                                            owner,
+                                                            route(
+                                                                    owner,
+                                                                    a.current,
+                                                                    a.back,
+                                                                    MobileRootShell.activeTab),
                                                             a.privateMode,
                                                             a.config,
                                                             a.engineEpoch,
                                                             a.generation,
-                                                            preparedHits)) {
-                                                        return;
-                                                    }
-                                                    displayedSession[0] = session;
-                                                    statusText.setText(session.status());
-                                                    syncSearchControls.run();
-                                                    if (searchable.size() < 40
-                                                            || session.isComplete()) {
-                                                        a.ui.removeCallbacks(flushUi);
-                                                        uiRefreshPending[0] = false;
-                                                        lastUiRefreshMs[0] =
-                                                                android.os.SystemClock
-                                                                        .uptimeMillis();
-                                                        rebuildResults.run();
-                                                    } else if (!uiRefreshPending[0]) {
-                                                        long elapsed =
-                                                                android.os.SystemClock
-                                                                                .uptimeMillis()
-                                                                        - lastUiRefreshMs[0];
-                                                        if (elapsed >= 90L) {
-                                                            lastUiRefreshMs[0] =
-                                                                    android.os.SystemClock
-                                                                            .uptimeMillis();
-                                                            rebuildResults.run();
-                                                        } else {
-                                                            uiRefreshPending[0] = true;
-                                                            a.ui.postDelayed(
-                                                                    flushUi,
-                                                                    Math.max(16L, 90L - elapsed));
-                                                        }
-                                                    }
+                                                            preparedHits);
                                                 });
                                     },
                                     perSourceTimeoutMs,
@@ -1755,6 +1873,10 @@ final class MobileSearchPage {
                         UiWidgets.showMobileImportDialog(a);
                         return;
                     }
+                    final long request = beginResolution();
+                    pageTokenHolder[0] = request;
+                    displayedSession[0] = null;
+                    syncSearchControls.run();
                     hideSoftKeyboard(a, input);
                     saveSearchHistory(a, q);
                     renderHistory.run();
@@ -1774,13 +1896,24 @@ final class MobileSearchPage {
                     resultsStage.removeAllViews();
 
                     final Cms.Config activeConfig = a.config;
+                    final TvSearchContext scope =
+                            new TvSearchContext(activeConfig, a.privateMode, a.engineEpoch);
+                    final int generation = a.generation;
                     if (!SELECTED_DEPOT_URLS.isEmpty() && activeConfig.depots != null) {
                         statusText.setText("正在同步加载勾选的 " + SELECTED_DEPOT_URLS.size() + " 个子仓库…");
                     } else {
                         statusText.setText("正在准备片源列表…");
                     }
                     resolveSearchTargetsAsync(
-                            a, activeConfig, sites -> runWithSites.start(q, activeConfig, sites));
+                            a,
+                            activeConfig,
+                            sites -> {
+                                if (request == PAGE_TOKEN.get()
+                                        && generation == a.generation
+                                        && scope.matches(a.config, a.privateMode, a.engineEpoch)) {
+                                    runWithSites.start(q, activeConfig, sites);
+                                }
+                            });
                 };
 
         View.OnClickListener switchMode =
@@ -1895,10 +2028,15 @@ final class MobileSearchPage {
         onReattachSync[0] =
                 () -> {
                     SearchSession cur = displayedSession[0];
-                    if (cur != null
-                            && cur.canRenderResults(a.privateMode, a.config, a.engineEpoch)) {
-                        statusText.setText(cur.status());
+                    if (cur == null) return;
+                    if (cur != activeSession
+                            || !cur.canRenderResults(a.privateMode, a.config, a.engineEpoch)) {
+                        displayedSession[0] = null;
+                        statusText.setText("");
+                    } else if (cur.isActive()) {
+                        cur.bind(owner, pageTokenHolder[0], a.generation, onBatchUi);
                     }
+                    rebuildResults.run();
                 };
 
         if (!MobileRootShell.pendingSearchKeyword.isEmpty()) {
@@ -1912,6 +2050,10 @@ final class MobileSearchPage {
             if (cached != null && !cached.keyword.isEmpty() && cached.exactMode == exactMode[0]) {
                 displayedSession[0] = cached;
                 input.setText(cached.keyword);
+                if (cached.isActive()
+                        && !cached.bind(owner, pageTokenHolder[0], a.generation, onBatchUi)) {
+                    onPageExit();
+                }
                 statusText.setText(cached.status());
                 rebuildResults.run();
             } else {

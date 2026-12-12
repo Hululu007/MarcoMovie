@@ -4219,7 +4219,10 @@ public final class MainActivity extends Activity {
             VideoMarkerRepository.clearPrivate();
             PrivacySpace.active = false;
         }
-        if (activeActivity == this) activeActivity = null;
+        if (activeActivity == this) {
+            if (!isTvDevice()) MobileSearchPage.invalidateSession();
+            activeActivity = null;
+        }
         if (!isTvDevice()) {
             MobilePosterTransition.clearSavedState(this);
         }

@@ -1416,6 +1416,30 @@ public final class MobilePlaybackBugfixChecks {
                         && PlaybackControls.resolveEffectiveSkipSeconds(-5, 0) == 0,
                 "Bug8 (#240): PlaybackControls.resolveEffectiveSkipSeconds honors per-video override and falls back to global SKIP_INTRO/OUTRO");
 
+        check(
+                PlaybackControls.initialSeekTarget(false, 0, 90_000) == 90_000
+                        && PlaybackControls.initialSeekTarget(false, 15_000, 90_000) == 15_000
+                        && PlaybackControls.initialSeekTarget(false, 130_000, 90_000) == 130_000
+                        && PlaybackControls.initialSeekTarget(false, -1, 90_000) == 0
+                        && PlaybackControls.initialSeekTarget(true, 0, 90_000) == 0,
+                "#240: fresh playback skips intro; history, restart and live keep precedence");
+        check(
+                PlaybackControls.deferredIntro(90_000, 0, 6_000, false)
+                                == PlaybackControls.DeferredIntro.WAIT
+                        && PlaybackControls.deferredIntro(90_000, 1_800_000, 12_000, false)
+                                == PlaybackControls.DeferredIntro.SEEK
+                        && PlaybackControls.deferredIntro(90_000, 1_800_000, 12_000, true)
+                                == PlaybackControls.DeferredIntro.COUNTDOWN,
+                "#240: duration arriving after 5 seconds honors direct skip and countdown modes");
+        check(
+                PlaybackControls.deferredIntro(90_000, 60_000, 1_000, false)
+                                == PlaybackControls.DeferredIntro.DROP
+                        && PlaybackControls.deferredIntro(90_000, 1_800_000, 95_000, true)
+                                == PlaybackControls.DeferredIntro.DROP
+                        && PlaybackControls.deferredIntro(0, 1_800_000, 10_000, false)
+                                == PlaybackControls.DeferredIntro.DROP,
+                "#240: short media, past intro or cancelled target never seek backwards");
+
         // 5. Issue #237: CspEngine passes mutable lists to spider.detailContent &
         // spider.playerContent
         List<String> singleId = CspEngine.mutableSingleId("vod-123");

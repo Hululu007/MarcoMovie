@@ -710,6 +710,8 @@ final class MobileRootShell {
     }
 
     static void openTab(MainActivity a, int tab) {
+        // Programmatic navigation may replace detail without ever remounting the search view.
+        if (activeTab == TAB_SEARCH && tab != TAB_SEARCH) MobileSearchPage.onPageExit();
         activeTab = tab;
         if (tab == TAB_SETTINGS) settingsSubPage = 0;
         if (a.current != null && a.current.home && a.mobileShell != null) {
@@ -2177,8 +2179,9 @@ final class MobileRootShell {
                                                     () -> {
                                                         if (handleRef[0] != null)
                                                             handleRef[0].dismiss();
-                                                        SourcePicker.commitSelectedSiteForCrashGuard(
-                                                                a, s.key);
+                                                        SourcePicker
+                                                                .commitSelectedSiteForCrashGuard(
+                                                                        a, s.key);
                                                         activeSite = s;
                                                         switchTab(TAB_HOME);
                                                     },
@@ -2190,7 +2193,8 @@ final class MobileRootShell {
                                                                         isPref
                                                                                 ? ""
                                                                                 : SourcePreferences
-                                                                                        .identity(s))
+                                                                                        .identity(
+                                                                                                s))
                                                                 .apply();
                                                         a.toast(isPref ? "已取消常用片源" : "已设为常用片源");
                                                         if (rebuildCards[0] != null)
