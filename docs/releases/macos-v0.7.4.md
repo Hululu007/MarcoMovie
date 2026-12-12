@@ -26,7 +26,7 @@
 
 ## 包信息与构建记录
 
-- **macOS 桌面应用包**：`MarcoMovie-0.7.4-macos-desktop.zip`（兼容别名 `MarcoMovie-0.7.4-macos.zip`），精确体积与 SHA-256 待云端 `build-macos` 验包完成后补记。
+- **macOS 桌面应用包**：`MarcoMovie-0.7.4-macos-desktop.zip`（`147007538` B，兼容别名 `MarcoMovie-0.7.4-macos.zip`），SHA-256：`afc58cc70682c69e94160c391ba32b79ec4e5425a2fd05217dd8ace7ffbb4f1c`。
 - **对应源码包**：`MarcoMovie-macos-v0.7.4-source.zip`（精确体积与 SHA-256 见对应 GitHub Release 发布页）。
-- **构建提交与 CI 记录**：待云端 `Build Multiplatform (target=macos)` 完成后补记。
+- **构建提交与 CI 记录**：精确构建 `macos/` 提交 `a877a055`（对应 `macos/` 代码提交 `3b1bb9c9`，合并后 `macos/` 零差异）。[Build macOS Desktop (Job 150614165951 · Run 48968514030)](https://github.com/Pilipala9919/MarcoMovie/actions/runs/48968514030/job/150614165951) / [Public Guardrails (Job 150613726974)](https://github.com/Pilipala9919/MarcoMovie/actions/runs/48968514030/job/150613726974)（`3501` 追踪文件公开合规守卫通过、`14/14` macOS Runner 回归检查通过、全量 `1607` 项 Flutter 测试通过 / `15` 项非桌面跳过、`82/82` 项未修改 `.app` `Mpv.framework` 实测通过、`UNMODIFIED_MPV_SUBTITLE_LIFT=PASS`、`UNMODIFIED_MPV_CONTAINER_TAG_S02E10=PASS`、`LEGACY_RUNNER_DOUBLE_UPGRADE_SWIFTC=PASS`、`UNMODIFIED_APP_INTEGRITY=PASS`、`codesign --verify --deep --strict` 无 `get-task-allow`、Universal `arm64 + x86_64` 覆盖主程序 / `FlutterMacOS` / `App` / `Mpv.framework` / `node` 且内嵌 `mdk.framework`（`0.40.1`） / `fvp.framework` / `Avcodec.framework` 签名校验通过、`INTEL_LAUNCH_SMOKE=ALIVE_3S`、`CFBundleShortVersionString = 0.7.4` / `CFBundleVersion = 80`）。
 - **公证与已知限制**：应用采用 ad-hoc 签名未做 Apple 公证，首次运行如遇系统拦截请右键点击应用选择“打开”或核对官方 `.sha256` 校验和。
