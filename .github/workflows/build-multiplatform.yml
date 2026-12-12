@@ -374,7 +374,7 @@ jobs:
     name: Build macOS Desktop (Apple Silicon & Intel)
     needs: [verify-and-checks]
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -386,6 +386,8 @@ jobs:
           flutter-version: "3.38.9"
       - name: Generate platform runner & build macOS release
         working-directory: macos
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -eo pipefail
           python3 prepare_platform.py
@@ -514,9 +516,32 @@ jobs:
           lipo -info "$UNZIPPED_APP/Contents/Frameworks/node/bin/node" | grep -q "x86_64"
           python3 -c 'import pathlib, sys; assert b"pgssub" in pathlib.Path(sys.argv[1]).read_bytes(), "pgssub decoder missing"' "$UNZIPPED_APP/Contents/Frameworks/Avcodec.framework/Versions/A/Avcodec"
           echo "AVCODEC_PGSSUB_DECODER=PASS" | tee -a "$REPORT"
-          # Ensure ffprobe/ffmpeg are available on macOS runner for separate-audio HLS & unmodified Mpv verification
+          # Ensure ffprobe/ffmpeg are available on macOS runner for separate-audio HLS & unmodified Mpv verification.
+          # Homebrew dropped Intel macOS 15 bottles for ffmpeg/openssl@4 (triggering 1h+ source builds), so fetch
+          # SHA-256 verified prebuilt static macOS x86_64 binaries directly from GitHub Releases.
           if ! command -v ffprobe >/dev/null 2>&1 || ! command -v ffmpeg >/dev/null 2>&1; then
-            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ffmpeg
+            FFBIN_DIR="$RUNNER_TEMP/ffmpeg-prebuilt"
+            mkdir -p "$FFBIN_DIR"
+            gh release download v6.1 --repo ffbinaries/ffbinaries-prebuilt \
+              --pattern 'ffmpeg-6.1-macos-64.zip' \
+              --pattern 'ffprobe-6.1-macos-64.zip' \
+              --dir "$FFBIN_DIR" --clobber
+            python3 - "$FFBIN_DIR" <<'PY'
+          import hashlib, pathlib, sys
+          base = pathlib.Path(sys.argv[1])
+          expected = {
+              "ffmpeg-6.1-macos-64.zip": "ffcd56ce5ef50c4d36d675b0ee80674f5a0869f94746460ff5d058a33cbd3128",
+              "ffprobe-6.1-macos-64.zip": "878ab8787ca6c48a11cb668c01d544be4c1bf655637d719cdf3b3179841545f2",
+          }
+          for name, digest in expected.items():
+              actual = hashlib.sha256((base / name).read_bytes()).hexdigest()
+              if actual != digest:
+                  raise SystemExit(f"SHA-256 mismatch for {name}: expected {digest}, got {actual}")
+          PY
+            unzip -oq "$FFBIN_DIR/ffmpeg-6.1-macos-64.zip" -d "$FFBIN_DIR"
+            unzip -oq "$FFBIN_DIR/ffprobe-6.1-macos-64.zip" -d "$FFBIN_DIR"
+            chmod +x "$FFBIN_DIR/ffmpeg" "$FFBIN_DIR/ffprobe"
+            export PATH="$FFBIN_DIR:$PATH"
           fi
           echo "=== ffprobe Availability ===" | tee -a "$REPORT"
           ffprobe -version | head -n 1 | tee -a "$REPORT"
