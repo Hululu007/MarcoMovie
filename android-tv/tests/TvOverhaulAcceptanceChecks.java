@@ -570,7 +570,7 @@ public final class TvOverhaulAcceptanceChecks {
                         && hero450 >= 330,
                 "Home Hero expanded to "
                         + hero540
-                        + "dp on 540dp viewport (lowers 未完待续 & 近期热剧 while keeping shelf visible)");
+                        + "dp on 540dp viewport (lowers 未完待续 & 热门剧集 while keeping shelf visible)");
 
         String homeSrc = readTvSrc("HomeScreen.java");
         check(
@@ -1259,26 +1259,37 @@ public final class TvOverhaulAcceptanceChecks {
                                 + TvHomeSections.ID_HOT_VARIETY
                                 + ","
                                 + TvHomeSections.ID_SOURCE_LIBRARY);
-        boolean expandWhenBothVisible =
-                TvHomeSections.shouldExpandContinueWatchingFullRow(true, true, true);
-        boolean expandWhenDramasHidden =
-                TvHomeSections.shouldExpandContinueWatchingFullRow(true, false, true);
+        List<String> historyRow = java.util.Arrays.asList("a", "b", "c");
+        List<String> dramaRow = java.util.Arrays.asList("d", "e");
+        List<String> movieRow = java.util.Arrays.asList("f", "g");
+        List<String> emptyRow = java.util.Collections.emptyList();
+        List<List<String>> rows =
+                HomeScreen.visibleShelfRows(historyRow, dramaRow, movieRow, emptyRow, emptyRow);
+        check(
+                rows.size() == 3
+                        && rows.get(0) == historyRow
+                        && rows.get(1) == dramaRow
+                        && rows.get(2) == movieRow
+                        && HomeScreen.visibleShelfRows(emptyRow, dramaRow, movieRow).get(0)
+                                == dramaRow
+                        && HomeScreen.visibleShelfRows(historyRow, emptyRow, movieRow).get(1)
+                                == movieRow
+                        && HomeScreen.visibleShelfRows(emptyRow, emptyRow).isEmpty(),
+                "History, dramas and movies are independent focus rows; hidden rows leave no gap");
         check(
                 TvHomeSections.ALL_SPECS.size() == 7
                         && emptyHidden.isEmpty()
-                        && !expandWhenBothVisible
-                        && TvHomeSections.maxContinueWatchingCards(expandWhenBothVisible) == 2
-                        && expandWhenDramasHidden
-                        && TvHomeSections.maxContinueWatchingCards(expandWhenDramasHidden) == 14
+                        && TvHomeSections.FULL_ROW_CONTINUE_WATCHING_LIMIT == 14
+                        && "热门剧集".equals(TvHomeSections.ALL_SPECS.get(2).title)
                         && TvHomeSections.canHide(emptyHidden, TvHomeSections.ID_HOT_DRAMAS)
                         && !TvHomeSections.canHide(
                                 almostAllHidden, TvHomeSections.ID_CONTINUE_WATCHING)
                         && TvSettingsRegistry.CATEGORY_COUNT == 6
                         && Prefs.KEYS.length == 46,
-                "TvHomeSections enforces 7 toggleable sections, safety floor >= 1, and expands Continue Watching to full row (14 cards) when Hot Dramas is hidden");
+                "TvHomeSections enforces 7 toggleable sections, safety floor >= 1, and keeps Continue Watching at 14 cards alongside Hot Dramas");
 
         List<WatchHistory.Entry> histEntries = new java.util.ArrayList<>();
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < 17; i++) {
             WatchHistory.Entry e = new WatchHistory.Entry();
             e.site = "s1";
             e.id = "vid" + i;
@@ -1286,17 +1297,19 @@ public final class TvOverhaulAcceptanceChecks {
             histEntries.add(e);
         }
         check(
-                HomeScreen.selectCuratedRecentHistory(histEntries, false).size() == 2
-                        && HomeScreen.selectCuratedRecentHistory(histEntries, false, 14).size() == 6
+                HomeScreen.selectCuratedRecentHistory(histEntries, false).size() == 14
+                        && HomeScreen.selectCuratedRecentHistory(histEntries, false, 6).size() == 6
                         && HomeScreen.selectCuratedRecentHistory(histEntries, true, 14).isEmpty(),
-                "HomeScreen.selectCuratedRecentHistory preserves 2-card compact default and supports full-row expansion");
+                "HomeScreen.selectCuratedRecentHistory bounds the full row and honors privacy");
 
         String settingsSrc = readTvSrc("SettingsScreen.java");
         String homeSrc = readTvSrc("HomeScreen.java");
         check(
                 settingsSrc.contains("addTvHomeSectionsCapsuleCard(")
                         && settingsSrc.contains("MobileShell.IosSwitchView")
-                        && homeSrc.contains("TvHomeSections.shouldExpandContinueWatchingFullRow(")
+                        && homeSrc.replaceAll("\\s+", "")
+                                .contains("visibleShelfRows(curatedHistoryCards,curatedDramaCards,")
+                        && !homeSrc.contains("home-curated-first-split")
                         && homeSrc.contains("home-curated-history-fullrow-scroll"),
                 "SettingsScreen renders capsule switches for TV Home sections and HomeScreen expands Continue Watching to a scrollable full row");
 

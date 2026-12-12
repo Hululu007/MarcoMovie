@@ -664,7 +664,7 @@ public final class TvAppleOverhaulChecks {
                 "Home Hero uses smooth non-additive crossfade transitions and DST_IN true alpha"
                         + " hardware feather stage without black or portrait-crop flashes");
 
-        // 11. Side-by-side "未完待续" 2-item recent history shelf & direct resume (Item 2)
+        // 11. Independent "未完待续" recent history shelf & direct resume (Item 2)
         WatchHistory.Entry h1 = new WatchHistory.Entry();
         h1.site = "quark";
         h1.id = "v1";
@@ -680,21 +680,22 @@ public final class TvAppleOverhaulChecks {
         h3.site = "ali";
         h3.id = "v3";
         h3.title = "三体";
-        java.util.List<WatchHistory.Entry> recentTwo =
+        java.util.List<WatchHistory.Entry> recentRow =
                 HomeScreen.selectCuratedRecentHistory(java.util.Arrays.asList(h1, h2, h3), false);
         check(
                 "未完待续".equals(HomeScreen.CURATED_HISTORY_SHELF_TITLE)
                         && !"继续播放".equals(HomeScreen.CURATED_HISTORY_SHELF_TITLE)
-                        && recentTwo.size() == 2
-                        && "v1".equals(recentTwo.get(0).id)
-                        && "v2".equals(recentTwo.get(1).id)
+                        && recentRow.size() == 3
+                        && "v3".equals(recentRow.get(2).id)
+                        && "v1".equals(recentRow.get(0).id)
+                        && "v2".equals(recentRow.get(1).id)
                         && HomeScreen.selectCuratedRecentHistory(
                                         java.util.Arrays.asList(h1, h2), true)
                                 .isEmpty()
                         && "▶ 第15集".equals(HomeScreen.formatCuratedHistoryBadge(h1))
                         && catSrc.contains("a.detail(selected, listing)")
                         && homeSrc.contains("a.resumeHistory(entry)"),
-                "Home side-by-side 未完待续 shelf displays at most 2 recent records and opens"
+                "Home 未完待续 shelf keeps recent records beyond the first two and opens"
                         + " the saved detail");
 
         // 12. Shelf & catalog clicks always open Detail screen directly, never Search (Item 4)

@@ -622,13 +622,30 @@ public final class HomeProbe extends Instrumentation {
                                     && !tag("home-inline-filters").isShown()
                                     && tag("home-video:11") != null);
             check(
-                    "two_recent_resume_cards_share_the_first_shelf",
+                    "all_four_resume_cards_have_their_own_shelf",
                     ui(
                             () ->
                                     tag("home-curated-history:0").getParent()
                                                     == tag("home-curated-history:1").getParent()
-                                            && tag("home-curated-history:2") == null
-                                            && tag("home-curated-first-split") != null));
+                                            && tag("home-curated-history:3") != null
+                                            && tag("home-curated-history:4") == null
+                                            && tag("home-curated-history-fullrow-scroll") != null
+                                            && tag("home-curated-first-split") == null));
+            runOnMainSync(() -> tag("home-curated-history:0").requestFocus());
+            key(KeyEvent.KEYCODE_DPAD_DOWN);
+            check(
+                    "history_down_reaches_drama",
+                    ui(
+                            () ->
+                                    a.current.retainedHome.curatedDramaCards.contains(
+                                            a.getCurrentFocus())));
+            key(KeyEvent.KEYCODE_DPAD_UP);
+            check(
+                    "drama_up_returns_to_history",
+                    ui(
+                            () ->
+                                    a.current.retainedHome.curatedHistoryCards.contains(
+                                            a.getCurrentFocus())));
             check(
                     "newest_history_is_first_and_resumable",
                     ui(

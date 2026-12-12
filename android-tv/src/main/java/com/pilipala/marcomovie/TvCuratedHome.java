@@ -556,7 +556,7 @@ final class TvCuratedHome {
                         ? "热门电影"
                         : TAG_ANIME.equals(safeTag)
                                 ? "热门动漫"
-                                : TAG_VARIETY.equals(safeTag) ? "热门综艺" : "近期热剧";
+                                : TAG_VARIETY.equals(safeTag) ? "热门综艺" : "热门剧集";
         List<Cms.Video> out = new ArrayList<>();
         if (json == null || !json.trim().startsWith("{")) return out;
         try {
@@ -941,7 +941,7 @@ final class TvCuratedHome {
                         ? "热门电影"
                         : TAG_ANIME.equals(tag)
                                 ? "热门动漫"
-                                : TAG_VARIETY.equals(tag) ? "热门综艺" : "近期热剧";
+                                : TAG_VARIETY.equals(tag) ? "热门综艺" : "热门剧集";
         v.remarks = score != null && !score.isEmpty() ? ("豆瓣 " + score) : fallbackRemark;
         v.description = desc;
         v.tag = tag;

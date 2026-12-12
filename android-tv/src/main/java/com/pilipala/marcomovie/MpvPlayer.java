@@ -470,6 +470,7 @@ public final class MpvPlayer extends MoviePlayer {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AudioManager audio;
     private final long lifecycleGen;
+    private final MpvOutputRefresh outputRefresh;
     private boolean nativeCreated;
     private boolean initialized;
     private boolean surfaceAttached;
@@ -564,12 +565,8 @@ public final class MpvPlayer extends MoviePlayer {
                 @Override
                 public void eventProperty(String property, long value) {
                     if (released) return;
-                    if ("dwidth".equals(property)) {
-                        width = (int) Math.max(0L, value);
-                        notifyVideoSize();
-                    } else if ("dheight".equals(property)) {
-                        height = (int) Math.max(0L, value);
-                        notifyVideoSize();
+                    if ("dwidth".equals(property) || "dheight".equals(property)) {
+                        if (fileLoaded) outputRefresh.request();
                     } else if ("cache-speed".equals(property)) {
                         cacheSpeedBytesPerSec = Math.max(0L, value);
                     } else if ("cache-buffering-state".equals(property)) {
@@ -598,22 +595,7 @@ public final class MpvPlayer extends MoviePlayer {
                     } else if ("eof-reached".equals(property)) {
                         eofReached = value;
                     } else if ("vo-configured".equals(property)) {
-                        final Surface surf = attachedSurface;
-                        final int surfId = attachedSurfaceId;
-                        final boolean activeVo =
-                                value && surf != null && surf.isValid() && surfId != 0;
-                        voConfigured = activeVo;
-                        voConfiguredSurfaceId = activeVo ? surfId : 0;
-                        if (surf != null && surfId != 0) {
-                            main.post(
-                                    () -> {
-                                        if (!released
-                                                && surf == attachedSurface
-                                                && surfId == attachedSurfaceId) {
-                                            notifyVideoOutputConfigured(surf, activeVo);
-                                        }
-                                    });
-                        }
+                        if (fileLoaded) outputRefresh.request();
                     } else if ("paused-for-cache".equals(property)) {
                         pausedForCache = value;
                         if (prepared) {
@@ -632,10 +614,8 @@ public final class MpvPlayer extends MoviePlayer {
                         videoCodec = text;
                     } else if ("audio-codec-name".equals(property)) {
                         audioCodec = text;
-                    } else if ("current-vo".equals(property)) {
-                        currentVo = text;
-                    } else if ("vid".equals(property)) {
-                        activeVid = text;
+                    } else if ("current-vo".equals(property) || "vid".equals(property)) {
+                        if (fileLoaded) outputRefresh.request();
                     } else if ("video-params/gamma".equals(property)) {
                         boolean wasHdr = isHdrGammaOrCodec(videoGamma, videoCodec);
                         videoGamma = text;
@@ -667,9 +647,13 @@ public final class MpvPlayer extends MoviePlayer {
                 public void event(int eventId) {
                     if (released) return;
                     if (eventId == MPVLib.MPV_EVENT_FILE_LOADED) {
-                        main.post(MpvPlayer.this::handleFileLoaded);
+                        final int generation = trackGeneration;
+                        main.post(
+                                () -> {
+                                    if (generation == trackGeneration) handleFileLoaded();
+                                });
                     } else if (eventId == MPVLib.MPV_EVENT_VIDEO_RECONFIG) {
-                        main.post(MpvPlayer.this::syncVideoDimensions);
+                        if (fileLoaded) outputRefresh.request();
                     } else if (eventId == MPVLib.MPV_EVENT_END_FILE) {
                         main.post(MpvPlayer.this::handleEndFile);
                     } else if (eventId == MPVLib.MPV_EVENT_SEEK) {
@@ -751,6 +735,11 @@ public final class MpvPlayer extends MoviePlayer {
         this.prefs = this.context.getSharedPreferences(Prefs.FILE, 0);
         this.audio = (AudioManager) this.context.getSystemService(Context.AUDIO_SERVICE);
         this.lifecycleGen = leaseGen;
+        this.outputRefresh =
+                new MpvOutputRefresh(
+                        task -> LIFECYCLE.enqueueCommand(lifecycleGen, MPV_DESTROY_POOL, task),
+                        main::post,
+                        this::readVideoOutput);
         if (!isAvailable()) {
             LIFECYCLE.abortCreateLease(leaseGen);
             throw new IllegalStateException("libmpv native library unavailable");
@@ -915,59 +904,55 @@ public final class MpvPlayer extends MoviePlayer {
         }
     }
 
-    private void notifyVideoSize() {
-        final int w = width;
-        final int h = height;
-        if (w <= 0 || h <= 0) return;
-        main.post(
-                () -> {
-                    if (!released && sizeListener != null) {
-                        sizeListener.onVideoSizeChanged(MpvPlayer.this, w, h);
-                    }
-                });
+    // Called only by the serialized lifecycle worker, never by the observer or UI watchdog.
+    private Runnable readVideoOutput() {
+        if (released || !fileLoaded) return null;
+        try {
+            Boolean configured = MPVLib.getPropertyBoolean("vo-configured");
+            if (released || !fileLoaded) return null;
+            String vo = MPVLib.getPropertyString("current-vo");
+            String vid = MPVLib.getPropertyString("vid");
+            Integer w = MPVLib.getPropertyInt("dwidth");
+            Integer h = MPVLib.getPropertyInt("dheight");
+            if (w == null || w <= 0) w = MPVLib.getPropertyInt("width");
+            if (h == null || h <= 0) h = MPVLib.getPropertyInt("height");
+            final int newWidth = w == null ? 0 : w;
+            final int newHeight = h == null ? 0 : h;
+            return () -> applyVideoOutput(configured, vo, vid, newWidth, newHeight);
+        } catch (RuntimeException error) {
+            AppLog.w("MpvPlayer", "Failed to refresh video output", error);
+            return null;
+        }
     }
 
-    private void syncVoConfiguredState() {
-        if (released || !initialized) return;
+    private void applyVideoOutput(Boolean configured, String vo, String vid, int w, int h) {
+        if (released || !initialized || !fileLoaded) return;
         Surface surf = attachedSurface;
         int surfId = attachedSurfaceId;
-        if (surf == null || !surf.isValid() || surfId == 0) {
-            voConfigured = false;
-            voConfiguredSurfaceId = 0;
-            return;
-        }
-        try {
-            Boolean voFlag = MPVLib.getPropertyBoolean("vo-configured");
-            String voName = MPVLib.getPropertyString("current-vo");
-            if (voName != null) currentVo = voName;
-            boolean activeVo =
-                    Boolean.TRUE.equals(voFlag)
-                            && currentVo != null
-                            && !currentVo.isEmpty()
-                            && !"null".equalsIgnoreCase(currentVo);
-            boolean changed =
-                    (activeVo != voConfigured) || (activeVo && voConfiguredSurfaceId != surfId);
-            voConfigured = activeVo;
-            voConfiguredSurfaceId = activeVo ? surfId : 0;
-            if (changed) {
-                notifyVideoOutputConfigured(surf, activeVo);
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private void syncVideoDimensions() {
-        if (released || !initialized) return;
-        syncVoConfiguredState();
-        Integer w = MPVLib.getPropertyInt("dwidth");
-        Integer h = MPVLib.getPropertyInt("dheight");
-        if (w == null || w <= 0) w = MPVLib.getPropertyInt("width");
-        if (h == null || h <= 0) h = MPVLib.getPropertyInt("height");
-        if (w != null && w > 0 && h != null && h > 0) {
+        currentVo = vo == null ? "" : vo;
+        activeVid = vid == null ? "" : vid;
+        boolean active =
+                surf != null
+                        && surf.isValid()
+                        && surfId != 0
+                        && Boolean.TRUE.equals(configured)
+                        && !currentVo.isEmpty()
+                        && !"null".equalsIgnoreCase(currentVo);
+        boolean changed = active != voConfigured || (active && voConfiguredSurfaceId != surfId);
+        voConfigured = active;
+        voConfiguredSurfaceId = active ? surfId : 0;
+        boolean sizeChanged = w > 0 && h > 0 && (width != w || height != h);
+        if (sizeChanged) {
             width = w;
             height = h;
-            if (sizeListener != null) sizeListener.onVideoSizeChanged(MpvPlayer.this, w, h);
         }
+        if (!Boolean.TRUE.equals(hasVideoTrack) && detectMpvHasVideoTrack()) {
+            hasVideoTrack = Boolean.TRUE;
+            notifyVideoTrackPresence(true);
+            notifyVideoOutputUnconfirmed("mpv_file_loaded_output_unconfirmed");
+        }
+        if (changed && surf != null) notifyVideoOutputConfigured(surf, active);
+        if (sizeChanged && sizeListener != null) sizeListener.onVideoSizeChanged(this, w, h);
     }
 
     private boolean detectMpvHasVideoTrack() {
@@ -984,19 +969,12 @@ public final class MpvPlayer extends MoviePlayer {
 
     private void handleFileLoaded() {
         if (released || !initialized) return;
-        fileLoaded = true;
         prepared = true;
         if (prepareStarted > 0 && fileLoadedMs < 0) {
             fileLoadedMs = Math.max(0L, SystemClock.elapsedRealtime() - prepareStarted);
         }
         // MPV_EVENT_FILE_LOADED only means demuxer opened the media, NOT that a frame rendered on
         // the TV Surface. Keep firstFrameMs at -1 and mark video output as OUTPUT_UNCONFIRMED.
-        syncVideoDimensions();
-        try {
-            String vidProp = MPVLib.getPropertyString("vid");
-            if (vidProp != null) activeVid = vidProp;
-        } catch (Throwable ignored) {
-        }
         boolean hasVideo = detectMpvHasVideoTrack();
         notifyFileOpened();
         if (hasVideo) {
@@ -1044,6 +1022,8 @@ public final class MpvPlayer extends MoviePlayer {
         } catch (Exception error) {
             AppLog.w("MpvPlayer", "post-load setup failed", error);
         }
+        fileLoaded = true;
+        outputRefresh.request();
         if (preparedListener != null) {
             preparedListener.onPrepared(MpvPlayer.this);
         }
@@ -1103,6 +1083,7 @@ public final class MpvPlayer extends MoviePlayer {
                         if (surfaceAttached && attachedSurface == surface) {
                             return null;
                         }
+                        outputRefresh.invalidate();
                         if (surfaceAttached) {
                             MPVLib.setPropertyString("vo", "null");
                             MPVLib.detachSurface();
@@ -1119,7 +1100,9 @@ public final class MpvPlayer extends MoviePlayer {
                         MPVLib.attachSurface(surface);
                         surfaceAttached = true;
                         MPVLib.setPropertyString("vo", configuredVo);
+                        if (fileLoaded) outputRefresh.request();
                     } else if (surfaceAttached) {
+                        outputRefresh.invalidate();
                         MPVLib.setPropertyString("vo", "null");
                         MPVLib.detachSurface();
                         surfaceAttached = false;
@@ -1269,6 +1252,11 @@ public final class MpvPlayer extends MoviePlayer {
                     issuedSeekSerial = 0L;
                     observedSeekSerial = 0L;
                     fileLoaded = false;
+                    outputRefresh.invalidate();
+                    width = height = 0;
+                    currentVo = activeVid = videoCodec = "";
+                    voConfigured = false;
+                    voConfiguredSurfaceId = 0;
                     hasVideoTrack = null;
                     trackSnapshot = null;
                     trackGeneration++;
@@ -1366,30 +1354,34 @@ public final class MpvPlayer extends MoviePlayer {
         pauseCommandQueued = true;
         // Some TV builds block in the synchronous native setter. Keep the UI responsive and
         // coalesce rapid toggles while the native worker is busy.
-        LIFECYCLE.enqueueCommand(lifecycleGen, MPV_DESTROY_POOL, () -> {
-            Boolean requested = pendingPause;
-            if (released || requested == null) return;
-            boolean succeeded;
-            try {
-                MPVLib.setPropertyBoolean("pause", requested);
-                succeeded = true;
-            } catch (RuntimeException error) {
-                succeeded = false;
-                AppLog.w("MpvPlayer", "Failed to apply play/pause", error);
-            }
-            final boolean applied = succeeded;
-            main.post(() -> {
-                pauseCommandQueued = false;
-                if (released) return;
-                if (!requested.equals(pendingPause)) {
-                    dispatchPauseProperty();
-                    return;
-                }
-                if (applied) paused = requested;
-                pendingPause = null;
-                if (!applied) notifyPlayIntent(!paused);
-            });
-        });
+        LIFECYCLE.enqueueCommand(
+                lifecycleGen,
+                MPV_DESTROY_POOL,
+                () -> {
+                    Boolean requested = pendingPause;
+                    if (released || requested == null) return;
+                    boolean succeeded;
+                    try {
+                        MPVLib.setPropertyBoolean("pause", requested);
+                        succeeded = true;
+                    } catch (RuntimeException error) {
+                        succeeded = false;
+                        AppLog.w("MpvPlayer", "Failed to apply play/pause", error);
+                    }
+                    final boolean applied = succeeded;
+                    main.post(
+                            () -> {
+                                pauseCommandQueued = false;
+                                if (released) return;
+                                if (!requested.equals(pendingPause)) {
+                                    dispatchPauseProperty();
+                                    return;
+                                }
+                                if (applied) paused = requested;
+                                pendingPause = null;
+                                if (!applied) notifyPlayIntent(!paused);
+                            });
+                });
     }
 
     private void handlePlaybackRestart(long serial) {
@@ -1569,9 +1561,7 @@ public final class MpvPlayer extends MoviePlayer {
         int targetId = System.identityHashCode(surface);
         if (surface != attachedSurface || targetId != attachedSurfaceId) return false;
         if (voConfigured && voConfiguredSurfaceId == targetId) return true;
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            syncVoConfiguredState();
-        }
+        if (fileLoaded) outputRefresh.request();
         return voConfigured && voConfiguredSurfaceId == targetId;
     }
 
@@ -1701,35 +1691,40 @@ public final class MpvPlayer extends MoviePlayer {
         }
         trackRefreshInFlight = true;
         final int generation = trackGeneration;
-        LIFECYCLE.enqueueCommand(lifecycleGen, MPV_DESTROY_POOL, () -> {
-            JSONArray snapshot = null;
-            try {
-                if (generation == trackGeneration && !released) snapshot = readTrackSnapshot(generation);
-            } catch (Exception error) {
-                AppLog.w("MpvPlayer", "Failed to refresh playback tracks", error);
-            }
-            final JSONArray result = snapshot;
-            main.post(() -> {
-                trackRefreshInFlight = false;
-                if (released) return;
-                if (generation == trackGeneration && result != null) {
-                    trackSnapshot = result;
-                    if (hasVideoTrack == null) {
-                        boolean hasVideo = detectMpvHasVideoTrack();
-                        hasVideoTrack = hasVideo;
-                        notifyVideoTrackPresence(hasVideo);
+        LIFECYCLE.enqueueCommand(
+                lifecycleGen,
+                MPV_DESTROY_POOL,
+                () -> {
+                    JSONArray snapshot = null;
+                    try {
+                        if (generation == trackGeneration && !released)
+                            snapshot = readTrackSnapshot(generation);
+                    } catch (Exception error) {
+                        AppLog.w("MpvPlayer", "Failed to refresh playback tracks", error);
                     }
-                    if (audioTracksChangedListener != null)
-                        audioTracksChangedListener.onAudioTracksChanged();
-                    if (textTracksChangedListener != null)
-                        textTracksChangedListener.onTextTracksChanged();
-                }
-                if (trackRefreshPending) {
-                    trackRefreshPending = false;
-                    refreshTrackSnapshot();
-                }
-            });
-        });
+                    final JSONArray result = snapshot;
+                    main.post(
+                            () -> {
+                                trackRefreshInFlight = false;
+                                if (released) return;
+                                if (generation == trackGeneration && result != null) {
+                                    trackSnapshot = result;
+                                    if (hasVideoTrack == null) {
+                                        boolean hasVideo = detectMpvHasVideoTrack();
+                                        hasVideoTrack = hasVideo;
+                                        notifyVideoTrackPresence(hasVideo);
+                                    }
+                                    if (audioTracksChangedListener != null)
+                                        audioTracksChangedListener.onAudioTracksChanged();
+                                    if (textTracksChangedListener != null)
+                                        textTracksChangedListener.onTextTracksChanged();
+                                }
+                                if (trackRefreshPending) {
+                                    trackRefreshPending = false;
+                                    refreshTrackSnapshot();
+                                }
+                            });
+                });
     }
 
     private JSONArray readTrackSnapshot(int generation) throws Exception {
@@ -1755,7 +1750,8 @@ public final class MpvPlayer extends MoviePlayer {
                 track.put("title", MPVLib.getPropertyString(key + "title"));
                 track.put("lang", MPVLib.getPropertyString(key + "lang"));
                 if ("audio".equals(type)) {
-                    track.put("demux-channel-count",
+                    track.put(
+                            "demux-channel-count",
                             MPVLib.getPropertyInt(key + "demux-channel-count"));
                 }
             }
@@ -1817,9 +1813,12 @@ public final class MpvPlayer extends MoviePlayer {
     @Override
     public void selectTrack(int type, int index) {
         if (released || !initialized) return;
-        String property = type == C.TRACK_TYPE_VIDEO ? "vid"
-                : type == C.TRACK_TYPE_AUDIO ? "aid"
-                : type == C.TRACK_TYPE_TEXT ? "sid" : "";
+        String property =
+                type == C.TRACK_TYPE_VIDEO
+                        ? "vid"
+                        : type == C.TRACK_TYPE_AUDIO
+                                ? "aid"
+                                : type == C.TRACK_TYPE_TEXT ? "sid" : "";
         if (property.isEmpty()) return;
         final String selection;
         if (index < 0) {
@@ -1830,15 +1829,18 @@ public final class MpvPlayer extends MoviePlayer {
             selection = String.valueOf(tracks.get(index).optInt("id"));
         }
         final int generation = trackGeneration;
-        LIFECYCLE.enqueueCommand(lifecycleGen, MPV_DESTROY_POOL, () -> {
-            if (released || generation != trackGeneration) return;
-            try {
-                MPVLib.setPropertyString(property, selection);
-            } catch (RuntimeException error) {
-                AppLog.w("MpvPlayer", "Failed to select playback track", error);
-            }
-            main.post(this::refreshTrackSnapshot);
-        });
+        LIFECYCLE.enqueueCommand(
+                lifecycleGen,
+                MPV_DESTROY_POOL,
+                () -> {
+                    if (released || generation != trackGeneration) return;
+                    try {
+                        MPVLib.setPropertyString(property, selection);
+                    } catch (RuntimeException error) {
+                        AppLog.w("MpvPlayer", "Failed to select playback track", error);
+                    }
+                    main.post(this::refreshTrackSnapshot);
+                });
     }
 
     @Override
@@ -1853,6 +1855,7 @@ public final class MpvPlayer extends MoviePlayer {
     private void releaseInternal() {
         if (released) return;
         released = true;
+        outputRefresh.close();
         markBaseReleased();
         prepared = false;
         pendingPause = null;

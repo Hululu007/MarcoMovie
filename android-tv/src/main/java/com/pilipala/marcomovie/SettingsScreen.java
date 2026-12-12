@@ -2448,8 +2448,7 @@ final class SettingsScreen {
         head.addView(countBadge, new LinearLayout.LayoutParams(-2, -2));
         card.addView(head, new LinearLayout.LayoutParams(-1, -2));
 
-        TextView subView =
-                a.text("自由控制首页各板块的显示与收起（关闭「近期热剧」并保留「未完待续」时，未完待续将自动铺满整行）", 12f, 0xa6ebebf5);
+        TextView subView = a.text("「未完待续」和「热门剧集」各占一行，可分别显示或隐藏。", 12f, 0xa6ebebf5);
         subView.setPadding(0, a.dp(5), 0, a.dp(14));
         card.addView(subView, new LinearLayout.LayoutParams(-1, -2));
 

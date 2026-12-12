@@ -78,7 +78,7 @@ final class HomeScreen {
             curatedMovieCards = new ArrayList<>(),
             curatedAnimeCards = new ArrayList<>(),
             curatedVarietyCards = new ArrayList<>();
-    LinearLayout curatedFirstShelfHost, sourceLibraryHost;
+    LinearLayout curatedHistoryHost, sourceLibraryHost;
     String lastCuratedHistorySig = "";
     TvCuratedHome.Catalog curatedCatalog;
     int curatedHeroIndex;
@@ -1240,31 +1240,18 @@ final class HomeScreen {
         a.presentRoot(retainedRoot, false);
         completeColdMovieShelf();
         historySection();
-        boolean curatedFirstShelfRebuilt = false;
+        boolean curatedHistoryRebuilt = false;
         if (a.isTvDevice()
                 && !a.privateMode
-                && curatedFirstShelfHost != null
+                && curatedHistoryHost != null
                 && curatedCatalog != null) {
-            boolean showHistory = TvHomeSections.isVisible(a, TvHomeSections.ID_CONTINUE_WATCHING);
-            boolean showDramas = TvHomeSections.isVisible(a, TvHomeSections.ID_HOT_DRAMAS);
-            boolean hasDramas =
-                    showDramas
-                            && curatedCatalog.hotDramas != null
-                            && !curatedCatalog.hotDramas.isEmpty();
-            boolean expandFullRow =
-                    TvHomeSections.shouldExpandContinueWatchingFullRow(
-                            showHistory, showDramas, hasDramas);
-            int maxHistoryCards = TvHomeSections.maxContinueWatchingCards(expandFullRow);
-            List<WatchHistory.Entry> recentEntries =
-                    showHistory
-                            ? selectCuratedRecentHistory(
-                                    a.watchHistory(), a.privateMode, maxHistoryCards)
-                            : java.util.Collections.emptyList();
-            String nextSig =
-                    (expandFullRow ? "F:" : "S:") + buildCuratedHistorySignature(recentEntries);
-            if (!Objects.equals(nextSig, lastCuratedHistorySig)) {
-                renderCuratedFirstShelfRow(curatedCatalog.hotDramas);
-                curatedFirstShelfRebuilt = true;
+            // Resume updates only the history strip. Keep the independent drama row's
+            // focus targets, scroll offset, artwork and pending hydration intact.
+            List<WatchHistory.Entry> recentEntries = visibleCuratedHistory();
+            if (!Objects.equals(
+                    buildCuratedHistorySignature(recentEntries), lastCuratedHistorySig)) {
+                renderCuratedHistory(recentEntries);
+                curatedHistoryRebuilt = true;
             }
             if (TvCuratedHome.isMemoryCatalogStale()) {
                 final int resumeCuratedTicket = ticket;
@@ -1336,7 +1323,7 @@ final class HomeScreen {
         }
         updateMore();
         updateFilterContinueButton();
-        if (curatedFirstShelfRebuilt
+        if (curatedHistoryRebuilt
                 || (appended && !(alreadyAttached && rows.size() >= 2))
                 || !a.isTvDevice()) {
             wireNavigation();
@@ -1729,7 +1716,7 @@ final class HomeScreen {
         curatedMovieCards.clear();
         curatedAnimeCards.clear();
         curatedVarietyCards.clear();
-        curatedFirstShelfHost = null;
+        curatedHistoryHost = null;
 
         boolean showHero = TvHomeSections.isVisible(a, TvHomeSections.ID_HERO);
         boolean showMovies = TvHomeSections.isVisible(a, TvHomeSections.ID_HOT_MOVIES);
@@ -1750,14 +1737,23 @@ final class HomeScreen {
                 a.gap(curatedHost, tvHeroHiddenTopPadDp);
             }
         }
-        curatedFirstShelfHost = a.vertical();
-        curatedFirstShelfHost.setTag("home-curated-first-shelf-host");
-        curatedFirstShelfHost.setBackground(null);
-        curatedFirstShelfHost.setClipChildren(false);
-        curatedFirstShelfHost.setClipToPadding(false);
-        curatedHost.addView(curatedFirstShelfHost, new LinearLayout.LayoutParams(-1, -2));
-        renderCuratedFirstShelfRow(catalog.hotDramas);
-        if (curatedFirstShelfHost.getChildCount() > 0) {
+        curatedHistoryHost = a.vertical();
+        curatedHistoryHost.setTag("home-curated-first-shelf-host");
+        curatedHistoryHost.setBackground(null);
+        curatedHistoryHost.setClipChildren(false);
+        curatedHistoryHost.setClipToPadding(false);
+        curatedHost.addView(curatedHistoryHost, new LinearLayout.LayoutParams(-1, -2));
+        renderCuratedHistory(visibleCuratedHistory());
+        if (TvHomeSections.isVisible(a, TvHomeSections.ID_HOT_DRAMAS)
+                && catalog.hotDramas != null
+                && !catalog.hotDramas.isEmpty()) {
+            buildCuratedShelf(
+                    curatedHost,
+                    "热门剧集",
+                    "home-curated-drama",
+                    catalog.hotDramas,
+                    curatedDramaCards,
+                    true);
             a.gap(curatedHost, 18);
         }
         if (showMovies && !catalog.hotMovies.isEmpty()) {
@@ -1858,7 +1854,7 @@ final class HomeScreen {
 
     static int initialDramaCards(int count, boolean initialHero, int viewportWidth, int cardWidth) {
         if (!initialHero || viewportWidth <= 0 || cardWidth <= 0) return count;
-        // The full display width overestimates a split shelf; artwork alone underestimates
+        // The full display width includes side insets; artwork alone underestimates
         // its card pitch. One extra real card keeps even a partially exposed edge populated.
         int visible = (viewportWidth + cardWidth - 1) / cardWidth;
         return Math.min(count, visible + 1);
@@ -1898,7 +1894,8 @@ final class HomeScreen {
 
     static List<WatchHistory.Entry> selectCuratedRecentHistory(
             List<WatchHistory.Entry> all, boolean privateMode) {
-        return selectCuratedRecentHistory(all, privateMode, 2);
+        return selectCuratedRecentHistory(
+                all, privateMode, TvHomeSections.FULL_ROW_CONTINUE_WATCHING_LIMIT);
     }
 
     static List<WatchHistory.Entry> selectCuratedRecentHistory(
@@ -1956,100 +1953,37 @@ final class HomeScreen {
         return sb.toString();
     }
 
-    private void renderCuratedFirstShelfRow(List<Cms.Video> hotDramas) {
-        if (curatedFirstShelfHost == null) return;
-        curatedFirstShelfHost.removeAllViews();
+    private List<WatchHistory.Entry> visibleCuratedHistory() {
+        if (a.privateMode || !TvHomeSections.isVisible(a, TvHomeSections.ID_CONTINUE_WATCHING)) {
+            return java.util.Collections.emptyList();
+        }
+        return selectCuratedRecentHistory(a.watchHistory(), a.privateMode);
+    }
+
+    private void renderCuratedHistory(List<WatchHistory.Entry> entries) {
+        curatedHistoryHost.removeAllViews();
         curatedHistoryCards.clear();
-        curatedDramaCards.clear();
-
-        boolean showHistory = TvHomeSections.isVisible(a, TvHomeSections.ID_CONTINUE_WATCHING);
-        boolean showDramas = TvHomeSections.isVisible(a, TvHomeSections.ID_HOT_DRAMAS);
-        boolean hasDramas = showDramas && hotDramas != null && !hotDramas.isEmpty();
-        boolean expandHistoryFullRow =
-                TvHomeSections.shouldExpandContinueWatchingFullRow(
-                        showHistory, showDramas, hasDramas);
-        int maxHistoryCards = TvHomeSections.maxContinueWatchingCards(expandHistoryFullRow);
-        List<WatchHistory.Entry> recent =
-                showHistory
-                        ? selectCuratedRecentHistory(
-                                a.watchHistory(), a.privateMode, maxHistoryCards)
-                        : java.util.Collections.emptyList();
-        lastCuratedHistorySig =
-                (expandHistoryFullRow ? "F:" : "S:") + buildCuratedHistorySignature(recent);
-
-        if (recent.isEmpty()) {
-            if (hasDramas) {
-                buildCuratedShelf(
-                        curatedFirstShelfHost,
-                        "近期热剧",
-                        "home-curated-drama",
-                        hotDramas,
-                        curatedDramaCards,
-                        true,
-                        false);
-            }
-            return;
-        }
-
-        if (!hasDramas) {
-            buildCuratedHistoryShelfBlock(curatedFirstShelfHost, recent, true);
-            return;
-        }
-
-        LinearLayout splitRow = a.row();
-        splitRow.setTag("home-curated-first-split");
-        splitRow.setClipChildren(false);
-        splitRow.setClipToPadding(false);
-        splitRow.setGravity(Gravity.TOP);
-
-        LinearLayout historyCol = a.vertical();
-        historyCol.setClipChildren(false);
-        historyCol.setClipToPadding(false);
-        buildCuratedHistoryShelfBlock(historyCol, recent, false);
-        splitRow.addView(historyCol, new LinearLayout.LayoutParams(-2, -2));
-
-        int cardW = Math.max(122, Math.min(156, posterWidth));
-        LinearLayout dividerCol = a.vertical();
-        dividerCol.setGravity(Gravity.CENTER_HORIZONTAL);
-        View dividerLine = new View(a);
-        dividerLine.setBackgroundColor(0x26ffffff);
-        LinearLayout.LayoutParams divLp =
-                new LinearLayout.LayoutParams(
-                        Math.max(1, a.dp(1)), a.dp(Math.round(cardW * 1.46f * 0.72f)));
-        divLp.topMargin = a.dp(50);
-        divLp.leftMargin = a.dp(8);
-        divLp.rightMargin = a.dp(10);
-        dividerCol.addView(dividerLine, divLp);
-        splitRow.addView(dividerCol, new LinearLayout.LayoutParams(-2, -2));
-
-        LinearLayout dramaCol = a.vertical();
-        dramaCol.setClipChildren(true);
-        dramaCol.setClipToPadding(true);
-        buildCuratedShelf(
-                dramaCol, "近期热剧", "home-curated-drama", hotDramas, curatedDramaCards, true, true);
-        splitRow.addView(dramaCol, new LinearLayout.LayoutParams(0, -2, 1f));
-
-        curatedFirstShelfHost.addView(splitRow, new LinearLayout.LayoutParams(-1, -2));
+        lastCuratedHistorySig = buildCuratedHistorySignature(entries);
+        if (entries.isEmpty()) return;
+        buildCuratedHistoryShelfBlock(curatedHistoryHost, entries);
+        a.gap(curatedHistoryHost, 18);
     }
 
     private void buildCuratedHistoryShelfBlock(
-            LinearLayout parent, List<WatchHistory.Entry> entries, boolean standalone) {
-        if (entries == null || entries.isEmpty()) return;
+            LinearLayout parent, List<WatchHistory.Entry> entries) {
         LinearLayout header = a.row();
         header.setMinimumHeight(a.dp(26));
         header.setGravity(Gravity.CENTER_VERTICAL);
         if (fullBleedTvHero) {
-            header.setPadding(tvContentLeftPadPx, 0, standalone ? tvContentRightPadPx : a.dp(6), 0);
+            header.setPadding(tvContentLeftPadPx, 0, tvContentRightPadPx, 0);
         }
         TextView h = a.text(CURATED_HISTORY_SHELF_TITLE, 18.5f, MainActivity.WHITE);
         h.setTypeface(null, Typeface.BOLD);
         single(h);
         header.addView(h);
-        if (entries.size() >= 2 || standalone) {
-            TextView sub = a.text("  ·  直达上次进度", 12f, 0x99ebebf5);
-            single(sub);
-            header.addView(sub);
-        }
+        TextView sub = a.text("  ·  直达上次进度", 12f, 0x99ebebf5);
+        single(sub);
+        header.addView(sub);
         parent.addView(header, new LinearLayout.LayoutParams(-2, -2));
         a.gap(parent, 10);
 
@@ -2057,62 +1991,54 @@ final class HomeScreen {
         strip.setClipChildren(false);
         strip.setClipToPadding(false);
         final int leftPad = fullBleedTvHero ? tvContentLeftPadPx : a.dp(2);
-        int rightPad = standalone ? (fullBleedTvHero ? tvContentRightPadPx : a.dp(12)) : a.dp(10);
+        int rightPad = fullBleedTvHero ? tvContentRightPadPx : a.dp(12);
         strip.setPadding(leftPad, a.dp(8), rightPad, a.dp(10));
         final CuratedShelfViewport fullRowHsv;
         final int[] plannedScrollX = new int[] {0};
         final MotionSpring shelfScrollSpring = new MotionSpring(0f, 18.5f, 0.35f);
         final MotionLoop.Step[] shelfScrollStep = new MotionLoop.Step[1];
-        if (standalone) {
-            fullRowHsv =
-                    new CuratedShelfViewport(a) {
-                        @Override
-                        protected int computeScrollDeltaToGetChildRectOnScreen(Rect rect) {
-                            return 0;
-                        }
-                    };
-            fullRowHsv.setTag("home-curated-history-fullrow-scroll");
-            fullRowHsv.setHorizontalScrollBarEnabled(false);
-            fullRowHsv.setOverScrollMode(View.OVER_SCROLL_NEVER);
-            fullRowHsv.setClipChildren(false);
-            fullRowHsv.setClipToPadding(false);
-            fullRowHsv.setFocusable(false);
-            fullRowHsv.holdPosition =
-                    () -> {
+        fullRowHsv =
+                new CuratedShelfViewport(a) {
+                    @Override
+                    protected int computeScrollDeltaToGetChildRectOnScreen(Rect rect) {
+                        return 0;
+                    }
+                };
+        fullRowHsv.setTag("home-curated-history-fullrow-scroll");
+        fullRowHsv.setHorizontalScrollBarEnabled(false);
+        fullRowHsv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        fullRowHsv.setClipChildren(false);
+        fullRowHsv.setClipToPadding(false);
+        fullRowHsv.setFocusable(false);
+        fullRowHsv.holdPosition =
+                () -> {
+                    if (shelfScrollStep[0] != null) {
+                        MotionLoop.remove(shelfScrollStep[0]);
+                        shelfScrollStep[0] = null;
+                    }
+                    plannedScrollX[0] = fullRowHsv.getScrollX();
+                    shelfScrollSpring.snap(plannedScrollX[0]);
+                };
+        strip.addOnAttachStateChangeListener(
+                new View.OnAttachStateChangeListener() {
+                    @Override
+                    public void onViewAttachedToWindow(View v) {}
+
+                    @Override
+                    public void onViewDetachedFromWindow(View v) {
                         if (shelfScrollStep[0] != null) {
                             MotionLoop.remove(shelfScrollStep[0]);
                             shelfScrollStep[0] = null;
                         }
-                        plannedScrollX[0] = fullRowHsv.getScrollX();
-                        shelfScrollSpring.snap(plannedScrollX[0]);
-                    };
-            strip.addOnAttachStateChangeListener(
-                    new View.OnAttachStateChangeListener() {
-                        @Override
-                        public void onViewAttachedToWindow(View v) {}
-
-                        @Override
-                        public void onViewDetachedFromWindow(View v) {
-                            if (shelfScrollStep[0] != null) {
-                                MotionLoop.remove(shelfScrollStep[0]);
-                                shelfScrollStep[0] = null;
-                            }
-                        }
-                    });
-            fullRowHsv.addView(strip, new android.widget.HorizontalScrollView.LayoutParams(-2, -2));
-            parent.addView(fullRowHsv, new LinearLayout.LayoutParams(-1, -2));
-        } else {
-            fullRowHsv = null;
-            parent.addView(strip, new LinearLayout.LayoutParams(-2, -2));
-        }
+                    }
+                });
+        fullRowHsv.addView(strip, new android.widget.HorizontalScrollView.LayoutParams(-2, -2));
+        parent.addView(fullRowHsv, new LinearLayout.LayoutParams(-1, -2));
 
         int cardW = Math.max(122, Math.min(156, posterWidth));
         int cardH = a.dp(cardW * 1.46f);
         int radiusPx = a.dp(12);
-        int count =
-                standalone
-                        ? Math.min(TvHomeSections.FULL_ROW_CONTINUE_WATCHING_LIMIT, entries.size())
-                        : Math.min(2, entries.size());
+        int count = Math.min(TvHomeSections.FULL_ROW_CONTINUE_WATCHING_LIMIT, entries.size());
         for (int i = 0; i < count; i++) {
             final WatchHistory.Entry entry = entries.get(i);
             LinearLayout card = a.vertical();
@@ -2218,7 +2144,7 @@ final class HomeScreen {
                                                     + histBadge.replace("▶ ", ""));
                             scheduleHeroPreview(v, histStub, histEyebrow, false);
                         }
-                        if (f && fullRowHsv != null && crossShelfTarget != v) {
+                        if (f && crossShelfTarget != v) {
                             int stepPx =
                                     strip.getChildCount() >= 2
                                                     && strip.getChildAt(1).getLeft()
@@ -3266,25 +3192,11 @@ final class HomeScreen {
             List<Cms.Video> items,
             List<View> outCards,
             boolean firstShelf) {
-        buildCuratedShelf(parent, headingText, tagPrefix, items, outCards, firstShelf, false);
-    }
-
-    private void buildCuratedShelf(
-            LinearLayout parent,
-            String headingText,
-            String tagPrefix,
-            List<Cms.Video> items,
-            List<View> outCards,
-            boolean firstShelf,
-            boolean embeddedRight) {
         LinearLayout header = a.row();
         header.setMinimumHeight(a.dp(26));
         header.setGravity(Gravity.CENTER_VERTICAL);
-        int headerLeftPad = embeddedRight ? a.dp(8) : tvContentLeftPadPx;
         if (fullBleedTvHero) {
-            header.setPadding(headerLeftPad, 0, tvContentRightPadPx, 0);
-        } else if (embeddedRight) {
-            header.setPadding(headerLeftPad, 0, 0, 0);
+            header.setPadding(tvContentLeftPadPx, 0, tvContentRightPadPx, 0);
         }
         TextView h = a.text(headingText, 18.5f, MainActivity.WHITE);
         h.setTypeface(null, Typeface.BOLD);
@@ -3336,8 +3248,7 @@ final class HomeScreen {
         hsv.setClipToPadding(false);
         hsv.setFocusable(false);
 
-        final int leftPad =
-                embeddedRight ? a.dp(8) : (fullBleedTvHero ? tvContentLeftPadPx : a.dp(2));
+        final int leftPad = fullBleedTvHero ? tvContentLeftPadPx : a.dp(2);
         final LinearLayout strip =
                 new LinearLayout(a) {
                     @Override
@@ -3435,7 +3346,12 @@ final class HomeScreen {
                     TvV17PosterCard.attachDoubanBadge(a, artWrap, item);
                     card.addView(artWrap, new LinearLayout.LayoutParams(cardWPx, cardHPx));
                     int curScrollY = a.scroll == null ? 0 : a.scroll.getScrollY();
-                    if (shouldEagerLoadCuratedCard(a.isTvDevice(), curScrollY, firstShelf, i)) {
+                    // A populated history row already owns the first visible artwork budget.
+                    if (shouldEagerLoadCuratedCard(
+                            a.isTvDevice(),
+                            curScrollY,
+                            firstShelf && curatedHistoryCards.isEmpty(),
+                            i)) {
                         art.requestCuratedArt();
                     }
 
@@ -5036,19 +4952,22 @@ final class HomeScreen {
                 rows.isEmpty() ? aboveGridId : rows.get(rows.size() - 1).get(0).getId());
     }
 
-    private List<List<View>> activeCuratedShelfRows() {
-        List<List<View>> shelfRows = new ArrayList<>(4);
-        if (!curatedHistoryCards.isEmpty() || !curatedDramaCards.isEmpty()) {
-            List<View> firstRow =
-                    new ArrayList<>(curatedHistoryCards.size() + curatedDramaCards.size());
-            firstRow.addAll(curatedHistoryCards);
-            firstRow.addAll(curatedDramaCards);
-            shelfRows.add(firstRow);
+    @SafeVarargs
+    static <T> List<List<T>> visibleShelfRows(List<T>... rows) {
+        List<List<T>> visible = new ArrayList<>(rows.length);
+        for (List<T> row : rows) {
+            if (!row.isEmpty()) visible.add(row);
         }
-        if (!curatedMovieCards.isEmpty()) shelfRows.add(curatedMovieCards);
-        if (!curatedAnimeCards.isEmpty()) shelfRows.add(curatedAnimeCards);
-        if (!curatedVarietyCards.isEmpty()) shelfRows.add(curatedVarietyCards);
-        return shelfRows;
+        return visible;
+    }
+
+    private List<List<View>> activeCuratedShelfRows() {
+        return visibleShelfRows(
+                curatedHistoryCards,
+                curatedDramaCards,
+                curatedMovieCards,
+                curatedAnimeCards,
+                curatedVarietyCards);
     }
 
     private View firstVisibleCuratedFocusTarget() {
@@ -5123,14 +5042,13 @@ final class HomeScreen {
             }
             curatedHeroBtn.setNextFocusRightId(View.NO_ID);
         }
-        boolean firstRowExists = !curatedHistoryCards.isEmpty() || !curatedDramaCards.isEmpty();
         for (int s = 0; s < curatedShelfRows.size(); s++) {
             List<View> shelfRow = curatedShelfRows.get(s);
             horizontal(shelfRow);
             boolean hasUpperShelf = s > 0;
             boolean hasLowerShelf =
                     s + 1 < curatedShelfRows.size()
-                            || (s == 0 && firstRowExists && pendingColdMovieShelf != null);
+                            || (shelfRow == curatedDramaCards && pendingColdMovieShelf != null);
             boolean isTopContentRow = s == 0 && curatedHeroBtn == null;
             for (int i = 0; i < shelfRow.size(); i++) {
                 View c = shelfRow.get(i);
@@ -5465,7 +5383,7 @@ final class HomeScreen {
                 && key != android.view.KeyEvent.KEYCODE_DPAD_UP) return false;
         final int sequence = ++shelfKeySequence;
         boolean down = key == android.view.KeyEvent.KEYCODE_DPAD_DOWN;
-        if (down && (curatedHistoryCards.contains(focus) || curatedDramaCards.contains(focus))) {
+        if (down && curatedDramaCards.contains(focus)) {
             completeColdMovieShelf();
         }
         List<List<View>> shelfRows = activeCuratedShelfRows();
@@ -5482,8 +5400,6 @@ final class HomeScreen {
 
         final List<View> targetRow = shelfRows.get(targetIdx);
         if (targetRow.isEmpty()) return false;
-        final boolean targetIsSplitFirstRow =
-                targetIdx == 0 && !curatedHistoryCards.isEmpty() && !curatedDramaCards.isEmpty();
         View first = targetRow.get(0);
         if (first.getWidth() == 0) {
             // A fast DOWN can create the deferred movie shelf before its first layout.
@@ -5503,17 +5419,16 @@ final class HomeScreen {
                                     && a.current.retainedHome == HomeScreen.this
                                     && focus.hasFocus()
                                     && first.isAttachedToWindow()) {
-                                focusAdjacentShelfRow(focus, targetRow, targetIsSplitFirstRow);
+                                focusAdjacentShelfRow(focus, targetRow);
                             }
                             return true;
                         }
                     });
-        } else focusAdjacentShelfRow(focus, targetRow, targetIsSplitFirstRow);
+        } else focusAdjacentShelfRow(focus, targetRow);
         return true;
     }
 
-    private void focusAdjacentShelfRow(
-            View focus, List<View> targetRow, boolean targetIsSplitFirstRow) {
+    private void focusAdjacentShelfRow(View focus, List<View> targetRow) {
         int[] xy = new int[2];
         a.scroll.getLocationOnScreen(xy);
         int left = xy[0], right = left + a.scroll.getWidth();
@@ -5527,12 +5442,7 @@ final class HomeScreen {
         focus.getLocationOnScreen(xy);
         ShelfColumn<View> column =
                 new ShelfColumn<>(xy[0], xy[0] + focus.getWidth(), sourceLeft, sourceRight);
-        if (targetIsSplitFirstRow) {
-            considerShelf(curatedHistoryCards, column, left, right, xy);
-            considerShelf(curatedDramaCards, column, left, right, xy);
-        } else {
-            considerShelf(targetRow, column, left, right, xy);
-        }
+        considerShelf(targetRow, column, left, right, xy);
         View target = column.target;
         if (target == null) return;
         if (from != null && from.holdPosition != null) from.holdPosition.run();

@@ -1629,6 +1629,8 @@ public final class MainActivity extends Activity {
 
     private static boolean visibleStartupRecommendation(HomeScreen home, Rect visible) {
         if (visibleStartupAction(home.curatedHeroBtn, visible)) return true;
+        for (View poster : home.curatedHistoryCards)
+            if (visibleStartupAction(poster, visible)) return true;
         for (View poster : home.curatedDramaCards)
             if (visibleStartupAction(poster, visible)) return true;
         for (View poster : home.curatedMovieCards)

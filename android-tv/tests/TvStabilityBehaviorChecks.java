@@ -89,6 +89,7 @@ public final class TvStabilityBehaviorChecks {
         testDoubanCrossPageWaiterValidation();
         testMpvBlockedDestroyNoMainThreadBlockAndNoZombie();
         testMpvSeekReleaseOrdering();
+        testMpvOutputRefresh();
         testVideoOutputStateMachineAndBoundedRecovery();
         testMpvBackgroundSurfaceRecreationAndWatchdog();
         testOverlayBufferingAndTerminalStalledClockBridge();
@@ -634,6 +635,86 @@ public final class TvStabilityBehaviorChecks {
                 "DoubanScoreRepository blocks remote lookup in private mode and allows normal mode",
                 !DoubanScoreRepository.shouldAllowRemoteLookup(true)
                         && DoubanScoreRepository.shouldAllowRemoteLookup(false));
+    }
+
+    private static void testMpvOutputRefresh() throws Exception {
+        // Exercise the real single-flight gate with a blocked JNI stand-in and a manual UI queue.
+        MpvPlayer.NativeLifecycleCoordinator lifecycle =
+                new MpvPlayer.NativeLifecycleCoordinator(new Object());
+        long lease = lifecycle.tryAcquireCreateLeaseImmediate();
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        java.util.concurrent.BlockingQueue<Runnable> ui =
+                new java.util.concurrent.LinkedBlockingQueue<>();
+        CountDownLatch reading = new CountDownLatch(1);
+        CountDownLatch unblock = new CountDownLatch(1);
+        AtomicInteger reads = new AtomicInteger();
+        AtomicInteger published = new AtomicInteger();
+        Thread main = Thread.currentThread();
+        try {
+            MpvOutputRefresh refresh =
+                    new MpvOutputRefresh(
+                            task -> lifecycle.enqueueCommand(lease, worker, task),
+                            ui::add,
+                            () -> {
+                                if (Thread.currentThread() == main)
+                                    throw new AssertionError("UI read");
+                                int n = reads.incrementAndGet();
+                                reading.countDown();
+                                try {
+                                    if (!unblock.await(5, TimeUnit.SECONDS))
+                                        throw new AssertionError(
+                                                "UI failed to release blocked reader");
+                                } catch (InterruptedException interrupted) {
+                                    throw new AssertionError(interrupted);
+                                }
+                                return () -> published.set(n);
+                            });
+            refresh.request();
+            check("native output read runs off UI", reading.await(2, TimeUnit.SECONDS));
+            for (int i = 0; i < 100; i++) refresh.request();
+            unblock.countDown();
+            ui.poll(2, TimeUnit.SECONDS).run();
+            Runnable queued = ui.poll(2, TimeUnit.SECONDS);
+            check(
+                    "burst collapses to one trailing read; result waits for UI",
+                    reads.get() == 2 && published.get() == 1 && queued != null);
+            refresh.invalidate();
+            refresh.request();
+            queued.run();
+            check("stale media or surface result is ignored", published.get() == 1);
+            ui.poll(2, TimeUnit.SECONDS).run();
+            check("refresh resumes on replacement surface", published.get() == 3);
+            refresh.request();
+            Runnable late = ui.poll(2, TimeUnit.SECONDS);
+            refresh.request();
+            refresh.close();
+            late.run();
+            refresh.request();
+            worker.submit(() -> {}).get(2, TimeUnit.SECONDS);
+            check(
+                    "release rejects pending, late and new output updates",
+                    published.get() == 3 && reads.get() == 4 && ui.isEmpty());
+        } finally {
+            unblock.countDown();
+            lifecycle.abortCreateLease(lease);
+            worker.shutdownNow();
+        }
+
+        String src = readSrc("android-tv/src/main/java/com/pilipala/marcomovie/MpvPlayer.java");
+        String nonReader =
+                src.substring(0, src.indexOf("private Runnable readVideoOutput()"))
+                        + src.substring(src.indexOf("private void applyVideoOutput("));
+        check(
+                "MPV dimensions, VO and vid queries stay inside native output reader",
+                !nonReader.contains("getPropertyBoolean(\"vo-configured\"")
+                        && !nonReader.contains("getPropertyString(\"current-vo\"")
+                        && !nonReader.contains("getPropertyString(\"vid\"")
+                        && !nonReader.contains("getPropertyInt(\"dwidth\"")
+                        && !nonReader.contains("getPropertyInt(\"dheight\"")
+                        && !nonReader.contains("getPropertyInt(\"width\"")
+                        && !nonReader.contains("getPropertyInt(\"height\"")
+                        && nonReader.contains("outputRefresh.close()")
+                        && nonReader.contains("this::readVideoOutput"));
     }
 
     /**

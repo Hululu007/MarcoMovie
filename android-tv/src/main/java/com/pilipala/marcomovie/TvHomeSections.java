@@ -30,7 +30,6 @@ final class TvHomeSections {
     static final String SETTINGS_GROUP_TAG = "settings-tv-home-sections";
     static final String TOGGLE_TAG_PREFIX = "tv-home-section:";
 
-    static final int COMPACT_CONTINUE_WATCHING_LIMIT = 2;
     static final int FULL_ROW_CONTINUE_WATCHING_LIMIT = 14;
 
     static String settingTag(String id) {
@@ -62,8 +61,8 @@ final class TvHomeSections {
             Collections.unmodifiableList(
                     Arrays.asList(
                             new SectionSpec(ID_HERO, "顶部海报推荐", "近期全球热榜电影、剧集、动漫、综艺沉浸推荐"),
-                            new SectionSpec(ID_CONTINUE_WATCHING, "未完待续", "直达上次观看进度；隐藏热剧时自动铺满整行"),
-                            new SectionSpec(ID_HOT_DRAMAS, "近期热剧", "华语与海外近期热播剧集榜单"),
+                            new SectionSpec(ID_CONTINUE_WATCHING, "未完待续", "独立一行，直达上次观看进度"),
+                            new SectionSpec(ID_HOT_DRAMAS, "热门剧集", "华语与海外近期热播剧集榜单"),
                             new SectionSpec(ID_HOT_MOVIES, "热门电影", "院线热映与近期全球高分新片"),
                             new SectionSpec(ID_HOT_ANIME, "热门动漫", "近期热播番剧与国创动画榜单"),
                             new SectionSpec(ID_HOT_VARIETY, "热门综艺", "近期热门华语与海外综艺榜单"),
@@ -171,19 +170,6 @@ final class TvHomeSections {
 
     static String summaryLabel(Context ctx) {
         return "已开启 " + visibleCount(ctx) + "/" + ALL_SPECS.size() + " 个板块";
-    }
-
-    /**
-     * When "近期热剧" is hidden (or has no items) while "未完待续" remains enabled, "未完待续"
-     * expands from a 2-card split block into a full-row horizontal shelf.
-     */
-    static boolean shouldExpandContinueWatchingFullRow(
-            boolean continueWatchingVisible, boolean hotDramasVisible, boolean hasHotDramas) {
-        return continueWatchingVisible && (!hotDramasVisible || !hasHotDramas);
-    }
-
-    static int maxContinueWatchingCards(boolean fullRow) {
-        return fullRow ? FULL_ROW_CONTINUE_WATCHING_LIMIT : COMPACT_CONTINUE_WATCHING_LIMIT;
     }
 
     static List<String> visibleSectionIds(Set<String> hidden) {
