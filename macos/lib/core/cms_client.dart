@@ -514,6 +514,7 @@ class CmsClient {
     Map<String, String>? form,
     bool forceDoh = false,
     bool omitDefaultAccept = false,
+    int maxRedirects = 5,
     void Function(Uri, Map<String, String>)? onResponse,
   }) async {
     final normalized = CmsParser.normalizeUrl(url);
@@ -639,7 +640,7 @@ class CmsClient {
           break;
         }
         await response.stream.listen(null).cancel();
-        if (redirects >= 8) throw const FormatException('来源跳转次数过多');
+        if (redirects >= maxRedirects) throw const FormatException('来源跳转次数过多');
         final next = Uri.parse(CmsParser.normalizeUrl(current.resolve(location).toString())).removeFragment();
         if (!['http', 'https'].contains(next.scheme) || next.host.isEmpty || next.userInfo.isNotEmpty) {
           throw const FormatException('来源返回了不支持的跳转地址');
@@ -1103,6 +1104,7 @@ class CmsClient {
             defaultUa: ua,
             forceDoh: forceDoh,
             omitDefaultAccept: omitDefaultAccept,
+            maxRedirects: 8,
           );
           final unpacked = readSubscriptionFile(bytes, normalized);
           final trimmed = unpacked.trimLeft();
