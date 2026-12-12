@@ -135,9 +135,11 @@ jobs:
       - name: Run standalone macOS runner regression checks
         if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'desktop' || inputs.target == 'macos'
         run: python -m unittest discover -s macos -p "test_*.py"
+      - name: Run Flutter (Windows / HarmonyOS) runner regression checks
+        if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'desktop' || inputs.target == 'windows' || inputs.target == 'harmonyos'
+        run: python -m unittest discover -s flutter -p "test_*.py"
       - name: Run cross-platform script & runner regression checks
         run: |
-          python -m unittest discover -s flutter -p "test_*.py"
           python scripts/test_movie_mirror.py
           python scripts/test_platform_packages.py
           python scripts/test_ios_python_packaging.py
@@ -158,6 +160,7 @@ jobs:
           python scripts/test_guard_bootstrap.py
           python scripts/test_appgz_host.py
       - name: Run Flutter tri-platform conformance tests
+        if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'desktop' || inputs.target == 'windows' || inputs.target == 'harmonyos'
         working-directory: flutter
         run: |
           python prepare_platform.py
