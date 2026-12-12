@@ -1,3 +1,10 @@
+## 2026-12-12 macOS 0.7.4
+
+- 修复 MDK 播放关闭/错误页退出向底层传入空指针导致的 `SIGSEGV` 闪退（#201/#223/#265/#285），改为异步有序销毁并保活 Metal 渲染上下文。[macOS 更新说明](docs/releases/macos-v0.7.4.md)
+- 修复全屏与桌面空间切换时主线程/回调线程同步停止 `CVDisplayLink` 导致的假死死锁（#203/#168）。
+- 修复 Emby 4.10.1.0 登录返回 HTTP 400（显式 `Content-Length`、`X-Emby-*` 头、反代无 `Authorization` 回退及连接弹窗默认端口修正，#233）与订阅导入 HTTP 404（对齐安卓多 UA、去 `Accept` 重试、URL/IDN 规范化与 DoH-only 兜底，#225）。
+- 修复网盘扫码与 UC 网页登录误报「登录成功」（#213），新增订阅名称/在线地址编辑与多选批量删除（#270/#198），并在文档明确标注最低支持 macOS 14.0（#281）。
+
 ## 2026-12-10 iOS / iPadOS 0.8.11
 
 - 用 iOS 27.2 SDK 重新构建主包，修复 iPhone Duo 安装后可能进入直板 iPhone 兼容窗口的问题。主包支持 iOS 15.0 及以上，另提供 iOS 14 兼容包。[iOS / iPadOS 更新说明](docs/releases/ios-v0.8.11.md)
